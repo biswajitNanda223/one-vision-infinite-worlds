@@ -13,6 +13,8 @@ export interface RequestContext {
 export interface Reply {
   status?: number;
   body: unknown;
+  /** When set (e.g. "text/plain"), `body` must be a string and is sent verbatim, not as JSON. */
+  contentType?: string;
 }
 
 export type Handler = (ctx: RequestContext) => Promise<Reply> | Reply;
@@ -88,6 +90,7 @@ export function createJsonServer(router: Router, opts: { logger?: Logger } = {})
       const startedAt = performance.now();
       let status = 200;
       let payload: unknown;
+      let contentType: string | null = null;
       try {
         const url = new URL(req.url ?? "/", "http://localhost");
         const hit = router.match(req.method ?? "GET", url.pathname);
@@ -100,6 +103,7 @@ export function createJsonServer(router: Router, opts: { logger?: Logger } = {})
         });
         status = reply.status ?? 200;
         payload = reply.body;
+        contentType = reply.contentType ?? null;
       } catch (err) {
         if (err instanceof AppError) {
           status = err.httpStatus;
@@ -114,8 +118,13 @@ export function createJsonServer(router: Router, opts: { logger?: Logger } = {})
           payload = { error: { code: "INTERNAL", message: "internal error" } };
         }
       }
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(payload));
+      if (contentType !== null && typeof payload === "string") {
+        res.writeHead(status, { "content-type": contentType });
+        res.end(payload);
+      } else {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(payload));
+      }
       log.info("request", {
         method: req.method,
         path: (req.url ?? "").split("?")[0],
