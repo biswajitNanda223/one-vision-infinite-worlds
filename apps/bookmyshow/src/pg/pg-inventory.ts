@@ -269,13 +269,16 @@ export class PgSeatInventory implements SeatInventory {
     );
   }
 
-  async release(holdId: string): Promise<void> {
+  async release(holdId: string, userId?: string): Promise<void> {
     await withTx(this.pool, async (c) => {
       const { rows } = await c.query<HoldRow>(
         "SELECT * FROM holds WHERE id = $1 FOR UPDATE",
         [holdId],
       );
       const hold = rows[0];
+      if (hold && userId !== undefined && hold.user_id !== userId) {
+        throw new AppError("FORBIDDEN", "hold belongs to another user");
+      }
       if (!hold || (hold.status !== "ACTIVE" && hold.status !== "PAYING")) return; // idempotent
       await c.query(
         `UPDATE show_seats

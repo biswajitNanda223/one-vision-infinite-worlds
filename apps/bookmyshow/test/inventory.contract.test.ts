@@ -132,6 +132,17 @@ for (const backend of backends) {
           assert.equal(await inv.sweepExpired(), 0);
         }));
 
+      test("only the holder may release a hold early; release stays idempotent", () =>
+        withEnv(async ({ inv }, show) => {
+          const h = await inv.hold(show, "u1", ["A1"], 60_000);
+          await assert.rejects(inv.release(h.id, "u2"), { code: "FORBIDDEN" });
+          await assert.rejects(inv.hold(show, "u2", ["A1"], 1), { code: "CONFLICT" }); // still held by u1
+          await inv.release(h.id, "u1");
+          await inv.release(h.id, "u1"); // again: harmless
+          await inv.release("hld_unknown", "u1"); // unknown: harmless
+          assert.equal((await inv.hold(show, "u2", ["A1"], 1_000)).userId, "u2");
+        }));
+
       test("input errors: unknown seat, unknown show, duplicate/empty seats", () =>
         withEnv(async ({ inv }, show) => {
           await assert.rejects(inv.hold(show, "u1", ["ZZ"], 1), { code: "INVALID" });

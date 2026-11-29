@@ -20,7 +20,10 @@
     "mono": "node tools/mono/mono.mjs",
     "prepare": "node tools/mono/prepare.mjs",
     "services:up": "docker compose up -d postgres redis",
-    "services:down": "docker compose down"
+    "services:down": "docker compose down",
+    "build": "turbo run build",
+    "dev:bookmyshow": "npm run start --workspace=@ovw/bookmyshow & npm run dev --workspace=@ovw/bookmyshow-web",
+    "dev:workspaces": "npm run start --workspace=@ovw/workspace-platform & npm run dev --workspace=@ovw/workspace-dashboard"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

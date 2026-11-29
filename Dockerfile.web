@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+# Static single-page apps behind nginx:   docker build -f Dockerfile.web --build-arg APP=bookmyshow-web -t ovw-bms-web .
+# nginx serves the built bundle and proxies the API path (see apps/<app>/nginx.conf.template),
+# so the browser only ever talks to ONE origin: no CORS, and no API credentials in the bundle.
+ARG NODE_VERSION=22
+FROM node:${NODE_VERSION}-slim AS build
+ARG APP
+WORKDIR /repo
+COPY package.json package-lock.json .npmrc tsconfig.base.json tsconfig.web.json ./
+COPY libs ./libs
+COPY apps/${APP} ./apps/${APP}
+RUN npm ci --ignore-scripts --workspace=@ovw/${APP} --include-workspace-root \
+ && npm run build --workspace=@ovw/${APP}
+
+FROM nginx:1.27-alpine
+ARG APP
+ENV API_UPSTREAM=api:3000
+COPY apps/${APP}/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=build /repo/apps/${APP}/dist /usr/share/nginx/html
+EXPOSE 80
+HEALTHCHECK CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1

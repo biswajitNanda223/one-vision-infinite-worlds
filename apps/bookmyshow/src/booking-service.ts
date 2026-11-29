@@ -92,6 +92,11 @@ export class BookingService {
     return { ...hold, amount: seats.reduce((sum, s) => sum + s.price, 0) };
   }
 
+  /** "Change seats": give the seats back before the hold expires. Only the holder may. */
+  async releaseHold(userId: string, holdId: string): Promise<void> {
+    await this.d.inventory.release(holdId, userId);
+  }
+
   /** Step 2: pay. Safe to retry with the same idempotencyKey (network flaps, double-clicks). */
   checkout(input: CheckoutInput): Promise<Booking> {
     const key = `${input.userId}:${input.idempotencyKey}`;

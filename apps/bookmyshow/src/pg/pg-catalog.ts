@@ -1,7 +1,7 @@
 import { AppError } from "@ovw/common";
 import type { Pool } from "pg";
 import type { Catalog, CatalogReader } from "../catalog.ts";
-import type { Money, Screen, SeatCategory, Show } from "../types.ts";
+import type { Money, Movie, Screen, SeatCategory, Show, Theatre } from "../types.ts";
 
 const SHOW_SELECT = `
   SELECT s.id, s.movie_id, s.screen_id, sc.theatre_id,
@@ -71,6 +71,57 @@ export class PgCatalog implements CatalogReader {
         category: s.category,
       })),
     };
+  }
+
+  async getMovie(id: string): Promise<Movie> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      title: string;
+      language: string;
+      duration_min: number;
+    }>("SELECT id, title, language, duration_min FROM movies WHERE id = $1", [id]);
+    const r = rows[0];
+    if (!r) throw new AppError("NOT_FOUND", `movie ${id} not found`);
+    return {
+      id: r.id,
+      title: r.title,
+      language: r.language,
+      durationMin: r.duration_min,
+    };
+  }
+
+  async getTheatre(id: string): Promise<Theatre> {
+    const { rows } = await this.pool.query<{ id: string; city_id: string; name: string }>(
+      "SELECT id, city_id, name FROM theatres WHERE id = $1",
+      [id],
+    );
+    const r = rows[0];
+    if (!r) throw new AppError("NOT_FOUND", `theatre ${id} not found`);
+    return { id: r.id, city: r.city_id, name: r.name };
+  }
+
+  async listMovies(city: string, from: number): Promise<Movie[]> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      title: string;
+      language: string;
+      duration_min: number;
+    }>(
+      `SELECT DISTINCT m.id, m.title, m.language, m.duration_min
+         FROM movies m
+         JOIN shows s ON s.movie_id = m.id
+         JOIN screens sc ON sc.id = s.screen_id
+         JOIN theatres t ON t.id = sc.theatre_id
+        WHERE t.city_id = $1 AND s.starts_at >= $2
+        ORDER BY m.title`,
+      [city, new Date(from)],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      language: r.language,
+      durationMin: r.duration_min,
+    }));
   }
 
   async listShows(city: string, movieId: string, from: number): Promise<Show[]> {

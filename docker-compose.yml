@@ -49,3 +49,42 @@ services:
     ports: ["3002:3000"]
     depends_on:
       redis: { condition: service_healthy }
+
+  bookmyshow-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args: { APP: bookmyshow-web }
+    environment:
+      API_UPSTREAM: bookmyshow:3000
+    ports: ["8081:80"]
+    depends_on: [bookmyshow]
+
+  # ---- Workspace platform (git is installed into this image) ----
+  workspace-platform:
+    build:
+      context: .
+      args: { APP: workspace-platform, APT_PACKAGES: git }
+    environment:
+      PORT: "3000"
+      STORAGE_ROOT: /data
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
+      ALLOW_LOCAL_EXECUTION: "false" # builds run developer code: enable only with a sandboxed runner
+      # No OIDC_ISSUER => insecure dev tokens. Fine for compose, refused when NODE_ENV=production.
+    volumes: ["workspace-data:/data"]
+    ports: ["3003:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  workspace-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args: { APP: workspace-dashboard }
+    environment:
+      API_UPSTREAM: workspace-platform:3000
+    ports: ["8082:80"]
+    depends_on: [workspace-platform]
+
+volumes:
+  workspace-data:
