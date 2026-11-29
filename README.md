@@ -39,6 +39,24 @@ node tools/mono/mono.mjs status
 
 Details and the reasoning are in [`docs/monorepo.md`](docs/monorepo.md#sparse-checkout).
 
+## Run it with real infrastructure
+
+The services run in memory with zero setup. To use real Postgres and Redis:
+
+```bash
+docker compose up -d postgres redis
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres REDIS_URL=redis://localhost:6379
+npm test                                   # the same contract tests now also run on Postgres + Redis
+npm run bench --workspace=@ovw/bookmyshow  # seat-hold throughput per backend
+npm run seed  --workspace=@ovw/bookmyshow  # migrate + demo show
+INVENTORY=pg npm start --workspace=@ovw/bookmyshow
+REDIS_URL=$REDIS_URL npm start --workspace=@ovw/uber
+```
+
+Or everything containerised: `docker compose up --build` (BookMyShow on :3001, Uber on :3002).
+One `Dockerfile` builds any app: `docker build --build-arg APP=uber -t ovw-uber .`
+(production dependencies only, no compile step). Measured numbers: [`docs/system-design/benchmarks.md`](docs/system-design/benchmarks.md).
+
 ## Layout
 
 ```text

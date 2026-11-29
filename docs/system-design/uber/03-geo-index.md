@@ -93,6 +93,30 @@ blast radius**:
 3. Rebuild is cheap: replay the last ~30 s of the Kafka `driver-locations` topic.
    The index is a **cache of a stream**, not a source of truth, so losing a node is a blip.
 
+## Two implementations, one port
+
+`DriverIndex` (`apps/uber/src/location-index.ts`) is async because the production version does
+network I/O. Both implementations pass the same contract tests:
+
+|               | **In-memory grid**                                                                        | **Redis GEO**                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Update        | O(1) bucket move                                                                          | `GEOADD` into a sorted set, O(log N)                                                  |
+| Search        | scan covering cells, prune cells whose nearest edge is outside the radius, exact distance | server-side `GEOSEARCH ... BYRADIUS ... ASC COUNT n`                                  |
+| Busy driver   | stays in the map with `available=false`                                                   | **removed** from the GEO set (`ZREM`) and re-added on release, by one atomic Lua step |
+| Liveness      | `evictStale` scans last-seen                                                              | `evictStale` scans a `seen` sorted set                                                |
+| Measured here | ~690k pings/s, ~4.8k queries/s per core                                                   | ~34k pings/s, ~7.6k queries/s                                                         |
+
+Two details worth knowing:
+
+1. **Cell pruning matters.** A 5 km query covers a 5x5 block of ~4.9 km cells (about 24 km across) but
+   the search area is a circle. Skipping cells whose nearest edge is already beyond the radius, and
+   caching the ring expansion per cell, took the in-memory query from ~2.7k/s to ~4.8k/s. Measure
+   before assuming the index is the fast part.
+2. **Backends disagree at the boundary, by design.** Redis uses an Earth radius of 6372.8 km, ours is
+   6371.0 km (about 0.03% apart), so a driver 27 cm inside a 3 km radius is "in" for one and "out" for
+   the other. The cross-check test therefore demands certainty only outside a 0.1% band. Never write
+   a test that expects two geo implementations to agree to the metre.
+
 ## Interview soundbite
 
 "I'd index available drivers in an in-memory geohash or H3 grid sharded by city. A ping is

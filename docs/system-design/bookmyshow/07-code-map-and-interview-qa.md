@@ -2,26 +2,45 @@
 
 ## Where each idea lives in the code
 
-| Concept                                        | File                                                 |
-| ---------------------------------------------- | ---------------------------------------------------- |
-| Seat state, holds, lazy expiry, payment freeze | `apps/bookmyshow/src/inventory.ts`                   |
-| Funnel, idempotency, saga, cancellation        | `apps/bookmyshow/src/booking-service.ts`             |
-| Payment port + fake gateway                    | `apps/bookmyshow/src/payments.ts`                    |
-| Browse read model                              | `apps/bookmyshow/src/catalog.ts`                     |
-| HTTP API                                       | `apps/bookmyshow/src/api.ts` (router in `libs/http`) |
-| SQL schema + the critical queries              | `apps/bookmyshow/db/schema.sql`                      |
+| Concept                                                                  | File                                                         |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| Inventory port + the contract it must honour                             | `apps/bookmyshow/src/inventory.ts`                           |
+| In-memory implementation (tests, demo)                                   | same file: `InMemorySeatInventory`                           |
+| **Postgres** implementation (ordered row locks, atomic confirm + outbox) | `apps/bookmyshow/src/pg/pg-inventory.ts`                     |
+| **Redis + Lua** implementation                                           | `apps/bookmyshow/src/redis/redis-inventory.ts`, `scripts.ts` |
+| Funnel, idempotency, saga, cancellation                                  | `apps/bookmyshow/src/booking-service.ts`                     |
+| Payment port + fake gateway                                              | `apps/bookmyshow/src/payments.ts`                            |
+| Catalog read model (memory + Postgres)                                   | `apps/bookmyshow/src/catalog.ts`, `src/pg/pg-catalog.ts`     |
+| HTTP API (`/health`, `/ready`, ...)                                      | `apps/bookmyshow/src/api.ts` (router in `libs/http`)         |
+| Schema + migration runner                                                | `apps/bookmyshow/db/migrations/`, `db/migrate.ts`            |
+| Same contract suite across backends                                      | `apps/bookmyshow/test/inventory.contract.test.ts`            |
+| Benchmark                                                                | `apps/bookmyshow/bench/inventory-bench.ts`                   |
 
 ## Run it
 
-```bash
-npm run mono -- checkout bookmyshow     # (optional) fetch only this project
-npm ci --workspace=@ovw/bookmyshow --include-workspace-root
-npm test --workspace=@ovw/bookmyshow
-npm start --workspace=@ovw/bookmyshow    # :3001
-```
+Without any infrastructure (in-memory; pg/redis tests are skipped):
 
 ```bash
-# Hold seats A1+A2, then pay.
+npm ci --workspace=@ovw/bookmyshow --include-workspace-root
+npm test --workspace=@ovw/bookmyshow
+npm start --workspace=@ovw/bookmyshow                  # :3001, in-memory
+```
+
+With real Postgres and Redis (`docker compose up -d postgres redis`, or any local install):
+
+```bash
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
+export REDIS_URL=redis://localhost:6379
+npm test  --workspace=@ovw/bookmyshow    # the SAME contract suite now also runs on pg + redis
+npm run bench --workspace=@ovw/bookmyshow
+npm run seed  --workspace=@ovw/bookmyshow              # migrate + load the demo show
+INVENTORY=pg npm start --workspace=@ovw/bookmyshow     # or INVENTORY=redis
+```
+
+Or the whole stack: `docker compose up --build` then use `localhost:3001`.
+
+```bash
+# Hold seats A1+A2, then pay (shw_1 is a far-future demo show).
 curl -s -XPOST localhost:3001/holds -H 'x-user-id: u1' -H 'content-type: application/json' \
   -d '{"showId":"shw_1","seatIds":["A1","A2"]}'
 curl -s -XPOST localhost:3001/bookings -H 'x-user-id: u1' -H 'idempotency-key: k1' \
