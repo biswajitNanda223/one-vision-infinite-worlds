@@ -5,6 +5,10 @@ import type { Movie, Screen, Show, Theatre } from "./types.ts";
 export interface CatalogReader {
   getShow(id: string): Promise<Show>;
   getScreen(id: string): Promise<Screen>;
+  getMovie(id: string): Promise<Movie>;
+  getTheatre(id: string): Promise<Theatre>;
+  /** Movies with at least one upcoming show in `city`: the home page. */
+  listMovies(city: string, from: number): Promise<Movie[]>;
   /** Shows in a city for a movie, soonest first: the "browse" read path. */
   listShows(city: string, movieId: string, from: number): Promise<Show[]>;
 }
@@ -46,6 +50,31 @@ export class Catalog implements CatalogReader {
     const screen = this.screens.get(id);
     if (!screen) throw new AppError("NOT_FOUND", `screen ${id} not found`);
     return screen;
+  }
+
+  async getMovie(id: string): Promise<Movie> {
+    const movie = this.movies.get(id);
+    if (!movie) throw new AppError("NOT_FOUND", `movie ${id} not found`);
+    return movie;
+  }
+
+  async getTheatre(id: string): Promise<Theatre> {
+    const theatre = this.theatres.get(id);
+    if (!theatre) throw new AppError("NOT_FOUND", `theatre ${id} not found`);
+    return theatre;
+  }
+
+  async listMovies(city: string, from: number): Promise<Movie[]> {
+    const ids = new Set(
+      [...this.shows.values()]
+        .filter(
+          (s) => s.startsAt >= from && this.theatres.get(s.theatreId)?.city === city,
+        )
+        .map((s) => s.movieId),
+    );
+    return [...ids]
+      .map((id) => this.movies.get(id)!)
+      .sort((a, b) => a.title.localeCompare(b.title));
   }
 
   async listShows(city: string, movieId: string, from: number): Promise<Show[]> {

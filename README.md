@@ -8,6 +8,9 @@ backends for two classics:
 | **BookMyShow** (ticket booking, seat contention) | [`docs/system-design/bookmyshow`](docs/system-design/bookmyshow/) | [`apps/bookmyshow`](apps/bookmyshow/) |
 | **Uber** (geo index, dispatch, surge)            | [`docs/system-design/uber`](docs/system-design/uber/)             | [`apps/uber`](apps/uber/)             |
 
+| **Workspace platform** (CitC-inspired: one service, not the whole monorepo) | [`docs/workspace-platform`](docs/workspace-platform/) | [`apps/workspace-platform`](apps/workspace-platform/), [`libs/depgraph`](libs/depgraph/), [`apps/workspace-dashboard`](apps/workspace-dashboard/) |
+| **BookMyShow web app** (React) | [`docs/system-design/bookmyshow`](docs/system-design/bookmyshow/) | [`apps/bookmyshow-web`](apps/bookmyshow-web/) |
+
 New to system design? Start at [`docs/system-design/README.md`](docs/system-design/README.md).
 Want to understand the repo itself? Read [`docs/monorepo.md`](docs/monorepo.md).
 
@@ -57,16 +60,31 @@ Or everything containerised: `docker compose up --build` (BookMyShow on :3001, U
 One `Dockerfile` builds any app: `docker build --build-arg APP=uber -t ovw-uber .`
 (production dependencies only, no compile step). Measured numbers: [`docs/system-design/benchmarks.md`](docs/system-design/benchmarks.md).
 
+## Run the front ends
+
+```bash
+# BookMyShow: backend on :3001, React app on :5173 (proxies /api)
+npm run dev:bookmyshow
+# Workspace platform: API on :3003 (dev tokens, in-memory), dashboard on :5174
+export STORAGE_ROOT=/tmp/ws ALLOW_LOCAL_EXECUTION=true && npm run dev:workspaces
+```
+
+Both were driven end to end in a real browser (Playwright) during development. Production builds: `npm run build`.
+
 ## Layout
 
 ```text
 apps/                 deployable services (leaves of the dependency graph)
   bookmyshow/         @ovw/bookmyshow
   uber/               @ovw/uber
+  bookmyshow-web/     React app for BookMyShow
+  workspace-platform/ CitC-inspired workspace service
+  workspace-dashboard/ React dashboard for the workspace service
 libs/                 shared libraries (no app may be imported by a lib)
   common/             errors, clock, ids
   geo/                haversine + geohash
   http/               tiny JSON router on node:http
+  depgraph/           polyglot dependency discovery, plans, cycles, affected analysis
 docs/system-design/   the design docs, one folder per system
 tools/mono/           the monorepo CLI: sparse checkout + boundary checks
 .github/              CODEOWNERS, CI, PR template

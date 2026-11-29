@@ -173,15 +173,17 @@ export class RedisSeatInventory implements SeatInventory {
     return stored;
   }
 
-  async release(holdId: string): Promise<void> {
+  async release(holdId: string, userId?: string): Promise<void> {
     const show = await this.redis.hget(this.holdKey(holdId), "show");
     if (!show) return;
-    await this.scripts.release(
+    const res = await this.scripts.release(
       this.holdKey(holdId),
       this.inv(show),
       this.expiryZ(),
       holdId,
+      userId ?? "",
     );
+    if (res === -1) throw new AppError("FORBIDDEN", "hold belongs to another user");
   }
 
   async getBooking(bookingId: string): Promise<Booking | undefined> {

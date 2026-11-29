@@ -27,6 +27,10 @@ export function buildRouter(deps: {
           return { status: 503, body: { ready: false } };
         }
       })
+      // Home page: movies showing in a city
+      .get("/cities/:city/movies", async (c) => ({
+        body: await catalog.listMovies(c.params["city"] as string, clock.now()),
+      }))
       // Browse: city + movie -> upcoming shows
       .get("/cities/:city/movies/:movieId/shows", async (c) => ({
         body: await catalog.listShows(
@@ -35,6 +39,16 @@ export function buildRouter(deps: {
           clock.now(),
         ),
       }))
+      // Everything the seat-selection page needs to DRAW the show: movie, theatre, layout, prices
+      .get("/shows/:showId", async (c) => {
+        const show = await catalog.getShow(c.params["showId"] as string);
+        const [movie, theatre, screen] = await Promise.all([
+          catalog.getMovie(show.movieId),
+          catalog.getTheatre(show.theatreId),
+          catalog.getScreen(show.screenId),
+        ]);
+        return { body: { show, movie, theatre, screen } };
+      })
       // Seat map for a show (the read-heavy endpoint)
       .get("/shows/:showId/seats", async (c) => ({
         body: await bookings.seatMap(c.params["showId"] as string),
@@ -47,6 +61,11 @@ export function buildRouter(deps: {
           seatIds: requireStringArray(c.body, "seatIds"),
         });
         return { status: 201, body: hold };
+      })
+      // Give seats back early (idempotent; only the holder may)
+      .delete("/holds/:id", async (c) => {
+        await bookings.releaseHold(userOf(c), c.params["id"] as string);
+        return { body: { released: true } };
       })
       // Step 2: pay (idempotent via Idempotency-Key)
       .post("/bookings", async (c) => {

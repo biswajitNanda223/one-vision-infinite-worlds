@@ -77,8 +77,12 @@ redis.call('ZREM', KEYS[4], ARGV[1])
 return {'OK'}
 `;
 
-/** KEYS: hold, inv, expiryZ  ARGV: holdId */
+/** KEYS: hold, inv, expiryZ  ARGV: holdId, userId ('' = do not check ownership). Returns -1 if not the owner. */
 export const RELEASE = `
+if ARGV[2] ~= '' then
+  local owner = redis.call('HGET', KEYS[1], 'user')
+  if owner and owner ~= ARGV[2] then return -1 end
+end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status ~= 'ACTIVE' and status ~= 'PAYING' then return 0 end
 local seats = redis.call('HGET', KEYS[1], 'seats')

@@ -16,6 +16,13 @@ RUN npm ci --omit=dev --ignore-scripts --workspace=@ovw/${APP} --include-workspa
 
 FROM node:${NODE_VERSION}-slim AS run
 ARG APP
+# Extra OS packages for apps that need them, e.g.  --build-arg APT_PACKAGES=git  (workspace-platform
+# shells out to git >= 2.38). Empty by default so other images stay small.
+ARG APT_PACKAGES=""
+RUN if [ -n "$APT_PACKAGES" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends $APT_PACKAGES ca-certificates \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 ENV NODE_ENV=production PORT=3000
 WORKDIR /repo
 COPY --from=deps --chown=node:node /repo /repo

@@ -41,7 +41,8 @@ export interface SeatInventory {
   /** Freeze a live hold so it cannot expire while the payment is in flight. */
   beginPayment(holdId: string, userId: string, graceMs: number): Promise<Hold>;
   confirm(holdId: string, booking: Booking): Promise<Booking>;
-  release(holdId: string): Promise<void>;
+  /** Idempotent. If `userId` is given it must own the hold (FORBIDDEN otherwise). */
+  release(holdId: string, userId?: string): Promise<void>;
   findBookingByHold(holdId: string): Promise<Booking | undefined>;
   getBooking(bookingId: string): Promise<Booking | undefined>;
   cancelBooking(bookingId: string): Promise<{ booking: Booking; changed: boolean }>;
@@ -175,8 +176,11 @@ export class InMemorySeatInventory implements SeatInventory {
     return { ...stored };
   }
 
-  async release(holdId: string): Promise<void> {
+  async release(holdId: string, userId?: string): Promise<void> {
     const hold = this.holds.get(holdId);
+    if (hold && userId !== undefined && hold.userId !== userId) {
+      throw new AppError("FORBIDDEN", "hold belongs to another user");
+    }
     if (!hold || (hold.status !== "ACTIVE" && hold.status !== "PAYING")) return; // idempotent
     const seats = this.seatsOf(hold.showId);
     for (const id of hold.seatIds) {

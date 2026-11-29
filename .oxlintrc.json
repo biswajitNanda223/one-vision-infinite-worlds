@@ -70,6 +70,23 @@
           }
         ]
       }
+    },
+    {
+      "files": ["apps/*-web/**/*.{ts,tsx}", "apps/workspace-dashboard/**/*.{ts,tsx}"],
+      "plugins": ["react", "jsx-a11y"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "max-lines-per-function": [
+          "warn",
+          {
+            "max": 120,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ],
+        "no-console": "warn"
+      }
     }
   ]
 }

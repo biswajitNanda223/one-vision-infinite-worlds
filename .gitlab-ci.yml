@@ -1,0 +1,111 @@
+# GitLab CI/CD for this monorepo.
+#  - merge requests: only AFFECTED projects are checked (turbo --affected), plus repo-wide policy checks
+#  - default branch: full check + container images
+#  - workspace branches (ws/<user>/<name>-<id>, pushed by the workspace platform) run the MR pipeline
+#  - every app is also verified from a SPARSE checkout, proving its declared dependency graph is complete
+stages: [policy, check, isolated, image]
+
+default:
+  image: node:22
+  interruptible: true
+  cache:
+    key: { files: [package-lock.json] }
+    paths: [.npm/]
+
+variables:
+  GIT_DEPTH: "0" # turbo --affected needs history to diff against the target branch
+  npm_config_cache: "$CI_PROJECT_DIR/.npm"
+  POSTGRES_PASSWORD: postgres
+  DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
+  REDIS_URL: redis://redis:6379
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH =~ /^ws\// # workspace-platform branches
+
+policy:
+  stage: policy
+  script:
+    - npm ci --ignore-scripts
+    - npm run format:check
+    - npm run check:boundaries # dependency boundaries, one-version policy, CODEOWNERS, doc links
+    - node --test tools/mono/lib.test.mjs
+    - git log -1 --format=%s | node tools/mono/mono.mjs commit-msg /dev/stdin
+
+check:
+  stage: check
+  services:
+    - { name: "postgres:16", alias: postgres }
+    - { name: "redis:7", alias: redis }
+  needs: [policy]
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git >/dev/null # >= 2.38: workspace-platform tests use real git
+    - npm ci --ignore-scripts
+  script:
+    - if [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then
+      git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=0 --quiet;
+      npx turbo run typecheck lint test --affected;
+      else
+      npx turbo run typecheck lint test;
+      fi
+    - npx turbo run build --affected 2>/dev/null || npx turbo run build
+  artifacts:
+    when: always
+    paths: [apps/*/dist]
+    expire_in: 3 days
+
+# Each app, from a sparse + blobless checkout of ONLY its dependency closure.
+isolated:
+  stage: isolated
+  needs: [policy]
+  parallel:
+    matrix:
+      - PROJECT: [bookmyshow, uber, workspace-platform]
+  variables: { GIT_STRATEGY: none }
+  script:
+    - apt-get update -qq && apt-get install -y -qq git >/dev/null
+    - git clone --filter=blob:none --sparse "$CI_REPOSITORY_URL" slice && cd slice && git checkout "$CI_COMMIT_SHA"
+    - git sparse-checkout set --cone tools
+    - node tools/mono/mono.mjs checkout "$PROJECT"
+    - npm ci --ignore-scripts --workspace="@ovw/$PROJECT" --include-workspace-root
+    - npx turbo run typecheck lint test --filter="@ovw/$PROJECT..."
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+.image:
+  stage: image
+  image: docker:27
+  services: ["docker:27-dind"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+
+images:
+  extends: .image
+  needs: [check]
+  parallel:
+    matrix:
+      - APP: [bookmyshow, uber]
+  script:
+    - docker build --build-arg APP=$APP -t "$CI_REGISTRY_IMAGE/$APP:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$CI_REGISTRY_IMAGE/$APP:$CI_COMMIT_SHORT_SHA"
+
+image-workspace-platform:
+  extends: .image
+  needs: [check]
+  script:
+    - docker build --build-arg APP=workspace-platform --build-arg APT_PACKAGES=git -t "$CI_REGISTRY_IMAGE/workspace-platform:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$CI_REGISTRY_IMAGE/workspace-platform:$CI_COMMIT_SHORT_SHA"
+
+images-web:
+  extends: .image
+  needs: [check]
+  parallel:
+    matrix:
+      - APP: [bookmyshow-web, workspace-dashboard]
+  script:
+    - docker build -f Dockerfile.web --build-arg APP=$APP -t "$CI_REGISTRY_IMAGE/$APP:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$CI_REGISTRY_IMAGE/$APP:$CI_COMMIT_SHORT_SHA"
