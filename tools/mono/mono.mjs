@@ -108,7 +108,12 @@ switch (cmd) {
     execFileSync("git", ["clone", "--filter=blob:none", "--sparse", url, dir], {
       stdio: "inherit",
     });
-    execFileSync("node", [join(dir, "tools/mono/mono.mjs"), "checkout", ...names], {
+    // A bare --sparse clone only has root files; fetch the CLI itself, then let it resolve deps.
+    execFileSync("git", ["sparse-checkout", "set", "--cone", "tools"], {
+      stdio: "inherit",
+      cwd: dir,
+    });
+    execFileSync("node", ["tools/mono/mono.mjs", "checkout", ...names], {
       stdio: "inherit",
       cwd: dir,
     });
