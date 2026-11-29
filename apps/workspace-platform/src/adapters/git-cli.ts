@@ -145,11 +145,7 @@ export class GitCli implements GitOperations {
     );
     if (!exists) {
       await mkdir(dirname(mirrorDir), { recursive: true });
-      await this.run(
-        undefined,
-        ["clone", "--bare", "--filter=blob:none", "--", remoteUrl, mirrorDir],
-        { env },
-      );
+      await this.run(undefined, ["clone", "--bare", "--", remoteUrl, mirrorDir], { env });
       return;
     }
     await this.run(
@@ -157,7 +153,6 @@ export class GitCli implements GitOperations {
       [
         "fetch",
         "--prune",
-        "--filter=blob:none",
         "origin",
         "+refs/heads/*:refs/heads/*",
         "+refs/tags/*:refs/tags/*",
@@ -191,6 +186,17 @@ export class GitCli implements GitOperations {
     return (
       await this.run(mirrorDir, ["cat-file", "blob", `${sha}:${path}`])
     ).stdout.toString("utf8");
+  }
+
+  async blobSizes(mirrorDir: string, sha: string): Promise<Map<string, number>> {
+    const out = await this.run(mirrorDir, ["ls-tree", "-r", "-l", "-z", sha]);
+    const sizes = new Map<string, number>();
+    for (const rec of out.stdout.toString("utf8").split("\0").filter(Boolean)) {
+      const tab = rec.indexOf("\t");
+      const meta = rec.slice(0, tab).trim().split(/\s+/);
+      if (meta[1] === "blob") sizes.set(rec.slice(tab + 1), Number(meta[3]) || 0);
+    }
+    return sizes;
   }
 
   async totalSize(
@@ -281,10 +287,17 @@ export class GitCli implements GitOperations {
     return out.split("\n").filter(Boolean).sort();
   }
 
-  async fileStates(dir: string): Promise<FileEntry[]> {
-    const [tracked, sizes, status] = await Promise.all([
+  async fileStates(
+    dir: string,
+    sizes: ReadonlyMap<string, number>,
+  ): Promise<FileEntry[]> {
+    // None of these commands needs a blob that is not already on disk:
+    //   ls-files -t   reads the index (skip-worktree bit = "remote only")
+    //   ls-tree -r    (NO -l) reads trees only
+    //   status        compares checked-out files with the index
+    const [tracked, tree, status] = await Promise.all([
       this.run(dir, ["ls-files", "-t", "-z"]),
-      this.run(dir, ["ls-tree", "-r", "-l", "-z", "HEAD"]),
+      this.run(dir, ["ls-tree", "-r", "--name-only", "-z", "HEAD"]),
       this.run(dir, ["status", "--porcelain=v1", "-z", "-uall", "--no-renames"]),
     ]);
     const skip = new Set<string>();
@@ -292,15 +305,11 @@ export class GitCli implements GitOperations {
       if (rec.startsWith("S ")) skip.add(rec.slice(2));
     }
     const entries = new Map<string, FileEntry>();
-    for (const rec of sizes.stdout.toString("utf8").split("\0").filter(Boolean)) {
-      const tab = rec.indexOf("\t");
-      const meta = rec.slice(0, tab).trim().split(/\s+/);
-      if (meta[1] !== "blob") continue;
-      const path = rec.slice(tab + 1);
+    for (const path of tree.stdout.toString("utf8").split("\0").filter(Boolean)) {
       entries.set(path, {
         path,
         state: skip.has(path) ? "remote" : "local",
-        bytes: Number(meta[3]) || 0,
+        bytes: sizes.get(path) ?? 0,
       });
     }
     for (const rec of status.stdout.toString("utf8").split("\0").filter(Boolean)) {
@@ -314,7 +323,13 @@ export class GitCli implements GitOperations {
         );
         entries.set(path, { path, state: "added", bytes });
       } else if (xy.includes("D") && known) known.state = "deleted";
-      else if (known) known.state = "modified";
+      else if (known) {
+        known.state = "modified";
+        known.bytes = await stat(join(dir, path)).then(
+          (s) => s.size,
+          () => known.bytes,
+        );
+      }
     }
     return [...entries.values()].sort((a, b) => a.path.localeCompare(b.path));
   }

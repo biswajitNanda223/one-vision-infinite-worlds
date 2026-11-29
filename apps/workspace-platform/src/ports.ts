@@ -56,7 +56,9 @@ export interface GitCredentials {
  * backend can replace the sparse-checkout one without touching service code.
  */
 export interface GitOperations {
-  // --- repository mirror: a bare, blobless clone used only for discovery and size estimates ---
+  // --- repository mirror: a FULL bare clone, used for discovery and sizing ---
+  // It must be full (not blobless): blob sizes are only available locally when the blob is, and
+  // asking a partial clone for sizes silently downloads every blob (measured: 90 s for 5k files).
   syncMirror(
     mirrorDir: string,
     remoteUrl: string,
@@ -65,9 +67,11 @@ export interface GitOperations {
   resolveSha(mirrorDir: string, ref: string): Promise<string>;
   listFiles(mirrorDir: string, sha: string): Promise<string[]>;
   readFile(mirrorDir: string, sha: string, path: string): Promise<string>;
-  /** Whole-repository totals at `sha`, from tree metadata (downloads nothing). */
+  /** Size in bytes of every file at `sha` (path -> bytes). Mirror only: never call on a partial clone. */
+  blobSizes(mirrorDir: string, sha: string): Promise<Map<string, number>>;
+  /** Whole-repository totals at `sha`. */
   totalSize(mirrorDir: string, sha: string): Promise<{ files: number; bytes: number }>;
-  /** Bytes of the files under `paths` at `sha`, from tree metadata (downloads nothing). */
+  /** Bytes of the files under `paths` at `sha`. */
   sizeOf(
     mirrorDir: string,
     sha: string,
@@ -90,7 +94,11 @@ export interface GitOperations {
     creds: GitCredentials | null,
   ): Promise<void>;
   sparsePaths(dir: string): Promise<string[]>;
-  fileStates(dir: string): Promise<FileEntry[]>;
+  /**
+   * State of every tracked file. `sizes` come from the mirror: a workspace is a partial clone, so
+   * it must NEVER ask git for blob sizes itself (that would download the blobs it exists to avoid).
+   */
+  fileStates(dir: string, sizes: ReadonlyMap<string, number>): Promise<FileEntry[]>;
   diff(dir: string, baseSha: string): Promise<DiffSummary>;
   applyPatch(dir: string, patch: Buffer): Promise<void>;
   /** Object id of `path` inside a tree returned by `diff()` (a content hash, for build caching). */

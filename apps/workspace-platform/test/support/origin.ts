@@ -14,7 +14,12 @@ const GIT_ENV = {
 };
 
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+  return execFileSync("git", args, {
+    cwd,
+    env: GIT_ENV,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  }).trim();
 }
 
 /** Files of a small polyglot monorepo; sizes differ so byte accounting is observable. */
@@ -85,7 +90,7 @@ export function createOrigin(files: Record<string, string> = MONOREPO): Origin {
   };
   for (const [p, c] of Object.entries(files)) write(p, c);
   git(work, "add", "-A");
-  git(work, "commit", "-m", "initial");
+  git(work, "commit", "-q", "-m", "initial");
   git(work, "push", "origin", "main");
   return {
     url: `file://${bare}`,
@@ -94,7 +99,7 @@ export function createOrigin(files: Record<string, string> = MONOREPO): Origin {
       git(work, "checkout", branch);
       for (const [p, c] of Object.entries(changes)) write(p, c);
       git(work, "add", "-A");
-      git(work, "commit", "-m", message);
+      git(work, "commit", "-q", "-m", message);
       git(work, "push", "origin", branch);
       return git(work, "rev-parse", "HEAD");
     },
