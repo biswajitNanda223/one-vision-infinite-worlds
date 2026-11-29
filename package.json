@@ -16,7 +16,7 @@
     "format:check": "oxfmt --check .",
     "check": "turbo run typecheck lint test && npm run format:check && npm run check:boundaries",
     "check:affected": "turbo run typecheck lint test --affected",
-    "check:boundaries": "node tools/mono/mono.mjs check",
+    "check:boundaries": "node tools/mono/mono.mjs check && node tools/mono/mono.mjs check-docs",
     "mono": "node tools/mono/mono.mjs",
     "prepare": "node tools/mono/prepare.mjs",
     "services:up": "docker compose up -d postgres redis",

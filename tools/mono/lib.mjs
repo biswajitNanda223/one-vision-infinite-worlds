@@ -92,3 +92,78 @@ export function assertBoundaries(project, projects, imports) {
   }
   return violations;
 }
+
+/**
+ * One-version policy (Google's "single version" rule): every external dependency must use the
+ * SAME version range in every project that declares it. Divergent ranges are how a monorepo
+ * silently ships two copies of a library and gets "works in app A, breaks in app B" bugs.
+ * `manifests` is [{ project, deps: { name: range } }].
+ */
+export function findVersionConflicts(manifests) {
+  const seen = new Map(); // dep -> Map(range -> [projects])
+  for (const { project, deps } of manifests) {
+    for (const [name, range] of Object.entries(deps)) {
+      if (name.startsWith("@ovw/")) continue; // internal packages are always "*"
+      const ranges = seen.get(name) ?? new Map();
+      ranges.set(range, [...(ranges.get(range) ?? []), project]);
+      seen.set(name, ranges);
+    }
+  }
+  const out = [];
+  for (const [name, ranges] of seen) {
+    if (ranges.size > 1) {
+      const detail = [...ranges].map(([r, ps]) => `${r} (${ps.join(", ")})`).join(" vs ");
+      out.push(`dependency "${name}" has conflicting versions: ${detail}`);
+    }
+  }
+  return out;
+}
+
+/** Parse CODEOWNERS into [{ pattern, owners }] (comments and blanks ignored). */
+export function parseCodeowners(text) {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"))
+    .map((l) => {
+      const [pattern, ...owners] = l.split(/\s+/);
+      return { pattern, owners };
+    })
+    .filter((r) => r.owners.length > 0);
+}
+
+/** A project is owned if some CODEOWNERS rule other than the catch-all `*` covers its directory. */
+export function findUnownedProjects(projects, rules) {
+  const specific = rules.filter((r) => r.pattern !== "*");
+  return projects
+    .filter(
+      (p) =>
+        !specific.some((r) => {
+          const pat = r.pattern.replace(/^\//, "").replace(/\/$/, "");
+          return p.dir === pat || p.dir.startsWith(pat + "/");
+        }),
+    )
+    .map((p) => `${p.dir} has no dedicated CODEOWNERS entry`);
+}
+
+const CONVENTIONAL =
+  /^(feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert)(\([a-z0-9-/]+\))?!?: .{1,100}$/;
+
+/** First line of a commit message must be a Conventional Commit. Merge/revert commits pass. */
+export function validateCommitMessage(message) {
+  const first = message.split("\n")[0] ?? "";
+  if (/^(Merge|Revert) /.test(first) || CONVENTIONAL.test(first)) return null;
+  return `commit subject must look like "type(scope): summary" (feat, fix, docs, chore, refactor, test, perf, build, ci, style, revert); got: "${first}"`;
+}
+
+/** Relative markdown links that point at files that do not exist. `exists(path)` is injected. */
+export function findBrokenLinks(files, exists, resolve) {
+  const broken = [];
+  for (const { path, text } of files) {
+    for (const m of text.matchAll(/\]\((?!https?:|#|mailto:)([^)#\s]+)/g)) {
+      const target = resolve(path, m[1]);
+      if (!exists(target)) broken.push(`${path}: broken link ${m[1]}`);
+    }
+  }
+  return broken;
+}
