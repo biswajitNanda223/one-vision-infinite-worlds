@@ -1,0 +1,42 @@
+{
+  "plugins": ["typescript", "import", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-var": "error",
+    "eqeqeq": "error",
+    "no-console": "warn",
+    "complexity": ["warn", 15],
+    "max-depth": ["warn", 4],
+    "max-params": ["warn", 4],
+    "max-lines": [
+      "warn",
+      {
+        "max": 400,
+        "skipBlankLines": true,
+        "skipComments": true
+      }
+    ],
+    "max-lines-per-function": [
+      "warn",
+      {
+        "max": 80,
+        "skipBlankLines": true,
+        "skipComments": true
+      }
+    ],
+    "typescript/no-explicit-any": "error",
+    "typescript/consistent-type-imports": "error",
+    "import/no-duplicates": "error"
+  },
+  "ignorePatterns": ["node_modules", "dist", ".turbo"],
+  "overrides": [
+    {
+      "files": ["tools/**"],
+      "rules": {
+        "no-console": "off"
+      }
+    }
+  ]
+}

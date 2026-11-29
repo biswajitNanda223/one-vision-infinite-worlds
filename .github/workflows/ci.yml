@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whole-repo gate, but turbo only runs tasks for packages affected by the diff.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # turbo --affected needs history to diff against the base
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run check:boundaries
+      - run: node --test tools/mono/lib.test.mjs
+      - run: npx turbo run typecheck lint test --affected
+
+  # Proves each app builds and tests from a SPARSE checkout containing only that
+  # app + its transitive dependencies (the same thing a developer gets locally).
+  isolated:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [bookmyshow, uber]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout: tools
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/mono/mono.mjs checkout ${{ matrix.project }}
+      - run: node tools/mono/mono.mjs status
+      - name: Install only this project's workspace graph
+        run: npm ci --workspace=@ovw/${{ matrix.project }} --include-workspace-root
+      - run: npx turbo run typecheck lint test --filter=@ovw/${{ matrix.project }}...

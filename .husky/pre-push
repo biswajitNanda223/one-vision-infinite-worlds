@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run checks only for projects affected by the push (turbo --affected).
+npm run check:affected

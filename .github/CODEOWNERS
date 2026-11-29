@@ -1,0 +1,9 @@
+# Google-style ownership: every directory has an owner; the most specific rule wins.
+# Replace the handle with a team (e.g. @org/uber-team) as the org grows.
+*                       @biswajitNanda223
+/apps/bookmyshow/       @biswajitNanda223
+/apps/uber/             @biswajitNanda223
+/libs/                  @biswajitNanda223
+/tools/                 @biswajitNanda223
+/docs/system-design/    @biswajitNanda223
+/.github/               @biswajitNanda223

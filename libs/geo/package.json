@@ -1,0 +1,15 @@
+{
+  "name": "@ovw/geo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Geospatial helpers: haversine distance and geohash grid.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint .",
+    "test": "node --test \"test/**/*.test.ts\""
+  }
+}

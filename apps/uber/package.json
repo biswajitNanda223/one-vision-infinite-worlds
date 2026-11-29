@@ -1,0 +1,23 @@
+{
+  "name": "@ovw/uber",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Uber backend: driver geo-index, pricing/surge, trip state machine, dispatch.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint .",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@ovw/common": "*",
+    "@ovw/geo": "*",
+    "@ovw/http": "*"
+  },
+  "mono": {
+    "paths": [
+      "docs/system-design/uber"
+    ]
+  }
+}
