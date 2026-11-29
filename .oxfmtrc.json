@@ -1,0 +1,4 @@
+{
+  "printWidth": 90,
+  "ignorePatterns": ["node_modules/**", "dist/**", ".turbo/**", "package-lock.json"]
+}

@@ -1,0 +1,39 @@
+{
+  "name": "one-vision-infinite-worlds",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Monorepo: BookMyShow and Uber backend system designs with reference implementations.",
+  "workspaces": [
+    "apps/*",
+    "libs/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "check": "turbo run typecheck lint test && npm run format:check && npm run check:boundaries",
+    "check:affected": "turbo run typecheck lint test --affected",
+    "check:boundaries": "node tools/mono/mono.mjs check",
+    "mono": "node tools/mono/mono.mjs",
+    "prepare": "node tools/mono/prepare.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "lint-staged": "^17.6.3",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "turbo": "^2.11.13",
+    "typescript": "~5.9.3"
+  },
+  "lint-staged": {
+    "*.{ts,mjs,js,json,md,yml,yaml}": "oxfmt --no-error-on-unmatched-pattern",
+    "*.{ts,mjs,js}": "oxlint --fix"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "npm@10.9.9"
+}

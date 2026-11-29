@@ -1,0 +1,22 @@
+{
+  "name": "@ovw/bookmyshow",
+  "version": "0.0.0",
+  "private": true,
+  "description": "BookMyShow backend: catalog, seat inventory with holds, booking and payments.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint .",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@ovw/common": "*",
+    "@ovw/http": "*"
+  },
+  "mono": {
+    "paths": [
+      "docs/system-design/bookmyshow"
+    ]
+  }
+}
