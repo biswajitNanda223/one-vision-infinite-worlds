@@ -16,7 +16,7 @@
   "dependencies": {
     "@ovw/common": "*",
     "@ovw/http": "*",
-    "ioredis": "^5.11.0",
+    "ioredis": "^6.1.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {
