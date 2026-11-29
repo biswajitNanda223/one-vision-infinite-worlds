@@ -26,7 +26,7 @@
     "dev:workspaces": "npm run start --workspace=@ovw/workspace-platform & npm run dev --workspace=@ovw/workspace-dashboard"
   },
   "devDependencies": {
-    "@types/node": "^22.19.0",
+    "@types/node": "^26.6.11",
     "lint-staged": "^17.6.3",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
