@@ -48,6 +48,7 @@ const GRAPH_CACHE_SIZE = 64;
 export class RepositoryService {
   private readonly graphs = new Map<string, Promise<DependencyGraph>>();
   private readonly syncing = new Map<string, Promise<void>>();
+  private readonly sizes = new Map<string, Promise<Map<string, number>>>();
   private readonly d: {
     store: Store;
     git: GitOperations;
@@ -191,6 +192,20 @@ export class RepositoryService {
         this.graphs.delete(this.graphs.keys().next().value as string);
     }
     return g;
+  }
+
+  /** Per-file sizes at a commit, from the full mirror. Cached: the same commit is asked for repeatedly. */
+  blobSizes(repoId: string, sha: string): Promise<ReadonlyMap<string, number>> {
+    const key = `${repoId}:${sha}`;
+    let hit = this.sizes.get(key);
+    if (!hit) {
+      hit = this.d.git.blobSizes(this.mirrorDir(repoId), sha);
+      hit.catch(() => this.sizes.delete(key));
+      this.sizes.set(key, hit);
+      if (this.sizes.size > 8)
+        this.sizes.delete(this.sizes.keys().next().value as string);
+    }
+    return hit;
   }
 
   async resolveRef(

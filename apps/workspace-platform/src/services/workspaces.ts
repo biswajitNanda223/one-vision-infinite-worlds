@@ -285,7 +285,10 @@ export class WorkspaceService {
   private async entries(ws: WorkspaceRecord): Promise<FileEntry[]> {
     const hit = this.states.get(ws.id);
     if (hit && this.d.clock.now() - hit.at < STATES_TTL_MS) return hit.entries;
-    const entries = await this.d.git.fileStates(this.dirOf(ws));
+    const entries = await this.d.git.fileStates(
+      this.dirOf(ws),
+      await this.d.repos.blobSizes(ws.repositoryId, ws.baseSha),
+    );
     this.states.set(ws.id, { at: this.d.clock.now(), entries });
     return entries;
   }

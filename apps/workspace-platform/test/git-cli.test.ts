@@ -60,7 +60,7 @@ const newWorkspace = async (
 };
 
 describe("mirror (blobless): discovery without downloading source", () => {
-  test("lists every path but holds no blobs until one is read", async () => {
+  test("the mirror is a FULL bare clone: discovery and sizing never trigger a lazy fetch", async () => {
     const files = await gitcli.listFiles(mirror, baseSha);
     assert.ok(
       files.includes("services/prediction-api/app.py") &&
@@ -69,16 +69,25 @@ describe("mirror (blobless): discovery without downloading source", () => {
     const missing = git(mirror, "rev-list", "--objects", "--all", "--missing=print")
       .split("\n")
       .filter((l) => l.startsWith("?"));
-    assert.ok(missing.length >= files.length, "file contents are NOT in the mirror");
-    const yaml = await gitcli.readFile(mirror, baseSha, "workspace.yaml"); // lazily fetches exactly one blob
-    assert.match(yaml, /prediction-api/);
+    assert.equal(
+      missing.length,
+      0,
+      "every blob is local, so ls-tree -l / cat-file are instant and offline",
+    );
+    assert.match(
+      await gitcli.readFile(mirror, baseSha, "workspace.yaml"),
+      /prediction-api/,
+    );
   });
 
-  test("sizeOf is answered from tree metadata", async () => {
+  test("sizes come from the mirror, per path and in total", async () => {
     const all = await gitcli.sizeOf(mirror, baseSha, ["shared/database"]);
     assert.equal(all.files, 2);
     assert.ok(all.bytes > 1500, `got ${all.bytes}`);
     assert.deepEqual(await gitcli.sizeOf(mirror, baseSha, []), { files: 0, bytes: 0 });
+    const sizes = await gitcli.blobSizes(mirror, baseSha);
+    assert.equal(sizes.get("shared/database/db.py"), "X = 'db'\n".repeat(200).length);
+    assert.equal((await gitcli.totalSize(mirror, baseSha)).files, sizes.size);
   });
 
   test("resolveSha handles branches, shas and rejects option-like or missing refs", async () => {
@@ -139,24 +148,57 @@ describe("workspace: only the selected directories are materialised", () => {
     );
     rmSync(join(dir, "shared/logging/log.py"));
     writeFileSync(join(dir, "services/prediction-api/new.py"), "n = 1\n");
-    const states = new Map((await gitcli.fileStates(dir)).map((e) => [e.path, e.state]));
+    const states = new Map(
+      (await gitcli.fileStates(dir, await gitcli.blobSizes(mirror, baseSha))).map((e) => [
+        e.path,
+        e.state,
+      ]),
+    );
     assert.equal(states.get("services/prediction-api/app.py"), "modified");
     assert.equal(states.get("shared/logging/log.py"), "deleted");
     assert.equal(states.get("services/prediction-api/new.py"), "added");
     assert.equal(states.get("shared/database/db.py"), "local");
     assert.equal(states.get("apps/frontend/index.ts"), "remote");
     assert.equal(states.get("docs/README.md"), "remote");
-    const remote = (await gitcli.fileStates(dir)).filter((e) => e.state === "remote");
+    const remote = (
+      await gitcli.fileStates(dir, await gitcli.blobSizes(mirror, baseSha))
+    ).filter((e) => e.state === "remote");
     assert.ok(
       remote.reduce((n, e) => n + e.bytes, 0) > 10_000,
       "remote bytes come from tree metadata",
     );
   });
 
+  test("REGRESSION: inspecting file states downloads nothing (asking a partial clone for blob sizes downloads every blob)", async () => {
+    const dir = await newWorkspace("ws-no-fetch");
+    const missingBefore = () =>
+      git(dir, "rev-list", "--objects", "--all", "--missing=print")
+        .split("\n")
+        .filter((l) => l.startsWith("?")).length;
+    const before = missingBefore();
+    assert.ok(before > 0);
+    const sizes = await gitcli.blobSizes(mirror, baseSha);
+    for (let i = 0; i < 3; i++) await gitcli.fileStates(dir, sizes);
+    await gitcli.diff(dir, baseSha);
+    assert.equal(
+      missingBefore(),
+      before,
+      "still the same blobs missing: nothing was fetched",
+    );
+    assert.equal(
+      (await gitcli.fileStates(dir, sizes)).find((e) => e.path === "docs/README.md")
+        ?.bytes,
+      sizes.get("docs/README.md"),
+      "remote sizes still reported, from the mirror",
+    );
+  });
+
   test("disk usage is far smaller than the full repository", async () => {
     const dir = await newWorkspace("ws-size");
     const du = await gitcli.diskUsage(dir);
-    const all = (await gitcli.fileStates(dir)).reduce((n, e) => n + e.bytes, 0);
+    const all = (
+      await gitcli.fileStates(dir, await gitcli.blobSizes(mirror, baseSha))
+    ).reduce((n, e) => n + e.bytes, 0);
     assert.ok(du.worktreeBytes < all, `worktree ${du.worktreeBytes} < repo ${all}`);
   });
 
