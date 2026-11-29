@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server } from "node:http";
-import { AppError } from "@ovw/common";
+import { AppError, nullLogger } from "@ovw/common";
+import type { Logger } from "@ovw/common";
 
 export interface RequestContext {
   params: Record<string, string>;
@@ -12,6 +13,8 @@ export interface RequestContext {
 export interface Reply {
   status?: number;
   body: unknown;
+  /** When set (e.g. "text/plain"), `body` must be a string and is sent verbatim, not as JSON. */
+  contentType?: string;
 }
 
 export type Handler = (ctx: RequestContext) => Promise<Reply> | Reply;
@@ -80,11 +83,14 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-export function createJsonServer(router: Router): Server {
+export function createJsonServer(router: Router, opts: { logger?: Logger } = {}): Server {
+  const log = opts.logger ?? nullLogger;
   return createServer((req, res) => {
     void (async () => {
+      const startedAt = performance.now();
       let status = 200;
       let payload: unknown;
+      let contentType: string | null = null;
       try {
         const url = new URL(req.url ?? "/", "http://localhost");
         const hit = router.match(req.method ?? "GET", url.pathname);
@@ -97,17 +103,34 @@ export function createJsonServer(router: Router): Server {
         });
         status = reply.status ?? 200;
         payload = reply.body;
+        contentType = reply.contentType ?? null;
       } catch (err) {
         if (err instanceof AppError) {
           status = err.httpStatus;
           payload = { error: { code: err.code, message: err.message } };
         } else {
+          log.error("unhandled error", {
+            method: req.method,
+            url: req.url,
+            err: err instanceof Error ? (err.stack ?? err.message) : String(err),
+          });
           status = 500;
           payload = { error: { code: "INTERNAL", message: "internal error" } };
         }
       }
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(payload));
+      if (contentType !== null && typeof payload === "string") {
+        res.writeHead(status, { "content-type": contentType });
+        res.end(payload);
+      } else {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(payload));
+      }
+      log.info("request", {
+        method: req.method,
+        path: (req.url ?? "").split("?")[0],
+        status,
+        ms: Math.round((performance.now() - startedAt) * 10) / 10,
+      });
     })();
   });
 }

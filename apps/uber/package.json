@@ -13,7 +13,8 @@
   "dependencies": {
     "@ovw/common": "*",
     "@ovw/geo": "*",
-    "@ovw/http": "*"
+    "@ovw/http": "*",
+    "ioredis": "^5.11.0"
   },
   "mono": {
     "paths": [

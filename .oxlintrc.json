@@ -37,6 +37,56 @@
       "rules": {
         "no-console": "off"
       }
+    },
+    {
+      "files": ["**/test/**", "**/bench/**"],
+      "rules": {
+        "max-lines-per-function": "off",
+        "max-lines": "off",
+        "no-console": "off"
+      }
+    },
+    {
+      "files": [
+        "apps/workspace-platform/src/http/api.ts",
+        "apps/workspace-platform/src/adapters/store-*.ts"
+      ],
+      "rules": {
+        "max-lines-per-function": "off"
+      }
+    },
+    {
+      "files": [
+        "apps/workspace-platform/src/services/workspaces.ts",
+        "apps/workspace-platform/src/adapters/git-cli.ts"
+      ],
+      "rules": {
+        "max-lines": [
+          "warn",
+          {
+            "max": 650,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/*-web/**/*.{ts,tsx}", "apps/workspace-dashboard/**/*.{ts,tsx}"],
+      "plugins": ["react", "jsx-a11y"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "max-lines-per-function": [
+          "warn",
+          {
+            "max": 120,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ],
+        "no-console": "warn"
+      }
     }
   ]
 }

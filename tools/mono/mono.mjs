@@ -8,7 +8,9 @@
 //   mono add <proj…>               add projects to the sparse set
 //   mono all                       disable sparse checkout (full tree)
 //   mono status                    show what is checked out
-//   mono check                     enforce dependency boundaries (CI)
+//   mono check                     boundaries + one-version policy + CODEOWNERS coverage (CI)
+//   mono check-docs                fail on broken relative markdown links (CI)
+//   mono commit-msg <file>         validate a Conventional Commit subject (git hook)
 //
 // <proj> is a package name ("@ovw/uber"), a short name ("uber") or a path.
 
@@ -19,40 +21,84 @@ import { fileURLToPath } from "node:url";
 import {
   ALWAYS_INCLUDED,
   assertBoundaries,
+  findBrokenLinks,
   findImports,
+  findUnownedProjects,
+  findVersionConflicts,
+  parseCodeowners,
   resolveProject,
   sparsePaths,
   transitiveDeps,
+  validateCommitMessage,
 } from "./lib.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WORKSPACE_ROOTS = ["apps", "libs"];
 
-/** Reads every package under apps/* and libs/* that is present on disk. */
-function loadProjects() {
-  const projects = [];
+/** Project directories: the union of what git knows (HEAD) and what is on disk. */
+function projectDirs() {
+  const dirs = new Set();
+  try {
+    const out = execFileSync(
+      "git",
+      ["ls-tree", "--name-only", "HEAD", ...WORKSPACE_ROOTS.map((g) => `${g}/`)],
+      {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    for (const line of out.split("\n")) if (line) dirs.add(line);
+  } catch {
+    // not a git checkout (tarball): rely on disk only
+  }
   for (const group of WORKSPACE_ROOTS) {
     const groupDir = join(root, group);
     if (!existsSync(groupDir)) continue;
-    for (const entry of readdirSync(groupDir)) {
-      const dir = join(groupDir, entry);
-      const manifest = join(dir, "package.json");
-      if (!statSync(dir).isDirectory() || !existsSync(manifest)) continue;
-      const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-      const internal = Object.keys({
-        ...pkg.dependencies,
-        ...pkg.devDependencies,
-        ...pkg.peerDependencies,
-      }).filter((n) => n.startsWith("@ovw/"));
-      projects.push({
-        name: pkg.name,
-        short: entry,
-        kind: group === "apps" ? "app" : "lib",
-        dir: `${group}/${entry}`,
-        deps: internal,
-        extraPaths: pkg.mono?.paths ?? [],
-      });
-    }
+    for (const entry of readdirSync(groupDir)) dirs.add(`${group}/${entry}`);
+  }
+  return [...dirs].sort();
+}
+
+/** package.json from disk if checked out; otherwise lazily from git (a partial clone fetches just that blob). */
+function readManifest(dir) {
+  const onDisk = join(root, dir, "package.json");
+  if (existsSync(onDisk)) return JSON.parse(readFileSync(onDisk, "utf8"));
+  try {
+    const text = execFileSync("git", ["show", `HEAD:${dir}/package.json`], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return JSON.parse(text);
+  } catch {
+    return undefined; // a directory without a package.json is not a project
+  }
+}
+
+/**
+ * The full project graph, even in a sparse checkout where most projects are NOT on disk.
+ * This is what lets `mono checkout uber` work before apps/ and libs/ exist locally.
+ */
+function loadProjects() {
+  const projects = [];
+  for (const dir of projectDirs()) {
+    const pkg = readManifest(dir);
+    if (!pkg?.name) continue;
+    const internal = Object.keys({
+      ...pkg.dependencies,
+      ...pkg.devDependencies,
+      ...pkg.peerDependencies,
+    }).filter((n) => n.startsWith("@ovw/"));
+    projects.push({
+      name: pkg.name,
+      short: dir.split("/")[1],
+      kind: dir.startsWith("apps/") ? "app" : "lib",
+      dir,
+      deps: internal,
+      external: { ...pkg.dependencies, ...pkg.devDependencies },
+      extraPaths: pkg.mono?.paths ?? [],
+    });
   }
   return projects;
 }
@@ -108,7 +154,12 @@ switch (cmd) {
     execFileSync("git", ["clone", "--filter=blob:none", "--sparse", url, dir], {
       stdio: "inherit",
     });
-    execFileSync("node", [join(dir, "tools/mono/mono.mjs"), "checkout", ...names], {
+    // A bare --sparse clone only has root files; fetch the CLI itself, then let it resolve deps.
+    execFileSync("git", ["sparse-checkout", "set", "--cone", "tools"], {
+      stdio: "inherit",
+      cwd: dir,
+    });
+    execFileSync("node", ["tools/mono/mono.mjs", "checkout", ...names], {
       stdio: "inherit",
       cwd: dir,
     });
@@ -159,6 +210,7 @@ switch (cmd) {
     const projects = loadProjects();
     const violations = [];
     for (const p of projects) {
+      if (!existsSync(join(root, p.dir))) continue; // not checked out (sparse)
       const files = [];
       walk(join(root, p.dir), files);
       const found = files.flatMap((f) =>
@@ -168,6 +220,21 @@ switch (cmd) {
         })),
       );
       violations.push(...assertBoundaries(p, projects, found));
+    }
+    // Repo-wide policies (computed from git, so they also work inside a sparse checkout).
+    violations.push(
+      ...findVersionConflicts(
+        projects.map((p) => ({ project: p.dir, deps: p.external })),
+      ),
+    );
+    const codeowners = join(root, ".github", "CODEOWNERS");
+    if (existsSync(codeowners)) {
+      violations.push(
+        ...findUnownedProjects(
+          projects,
+          parseCodeowners(readFileSync(codeowners, "utf8")),
+        ),
+      );
     }
     if (violations.length) {
       console.error(
@@ -181,9 +248,62 @@ switch (cmd) {
     );
     break;
   }
+  case "commit-msg": {
+    // Used by .husky/commit-msg: `mono commit-msg <file>`
+    const problem = validateCommitMessage(readFileSync(args[0], "utf8"));
+    if (problem) {
+      console.error(problem);
+      process.exit(1);
+    }
+    break;
+  }
+  case "check-docs": {
+    const mdFiles = [];
+    const collect = (dir) => {
+      for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
+        if (["node_modules", ".git", ".turbo", "dist"].includes(e.name)) continue;
+        const rel = dir ? `${dir}/${e.name}` : e.name;
+        if (e.isDirectory()) collect(rel);
+        else if (rel.endsWith(".md"))
+          mdFiles.push({ path: rel, text: readFileSync(join(root, rel), "utf8") });
+      }
+    };
+    collect("");
+    // In a sparse checkout, links into directories that are not checked out are not errors.
+    const present = (p) => existsSync(join(root, p));
+    const broken = findBrokenLinks(mdFiles, present, (from, rel) =>
+      join(dirname(from), rel.split("#")[0]).replaceAll("\\", "/"),
+    ).filter((b) => !isSparseAbsent(b));
+    if (broken.length) {
+      console.error(
+        "Broken documentation links:\n" + broken.map((b) => `  - ${b}`).join("\n"),
+      );
+      process.exit(1);
+    }
+    console.log(`docs ok (${mdFiles.length} markdown files)`);
+    break;
+  }
   default:
     usage();
     process.exit(cmd ? 2 : 0);
+}
+
+/** True when a "broken" link targets a project directory excluded by sparse checkout. */
+function isSparseAbsent(message) {
+  try {
+    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+      cwd: root,
+      stdio: "ignore",
+    });
+    const list = execFileSync("git", ["sparse-checkout", "list"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return list.trim().length > 0 && /apps\/|libs\/|docs\//.test(message);
+  } catch {
+    return false;
+  }
 }
 
 function walk(dir, out) {

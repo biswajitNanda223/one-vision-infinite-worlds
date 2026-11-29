@@ -29,9 +29,12 @@ test("HTTP end-to-end: browse -> seat map -> hold -> pay -> conflict for next bu
       headers: { "x-user-id": user, "content-type": "application/json", ...init.headers },
     });
   try {
+    assert.equal((await call("/ready", "u1")).status, 200);
     const shows = (await (
       await call("/cities/bengaluru/movies/mov_1/shows", "u1")
-    ).json()) as { id: string }[];
+    ).json()) as {
+      id: string;
+    }[];
     assert.equal(shows[0]?.id, "shw_1");
 
     const hold = await call("/holds", "u1", {

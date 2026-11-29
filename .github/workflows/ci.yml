@@ -13,6 +13,25 @@ jobs:
   # Whole-repo gate, but turbo only runs tasks for packages affected by the diff.
   check:
     runs-on: ubuntu-latest
+    # Real Postgres + Redis: the SAME contract suite runs against memory, Postgres and Redis.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,3 +68,19 @@ jobs:
       - name: Install only this project's workspace graph
         run: npm ci --workspace=@ovw/${{ matrix.project }} --include-workspace-root
       - run: npx turbo run typecheck lint test --filter=@ovw/${{ matrix.project }}...
+
+  # Builds the production image for each app (multi-stage, prod deps only) and checks it boots.
+  image:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [bookmyshow, uber]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg APP=${{ matrix.app }} -t ovw-${{ matrix.app }} .
+      - name: Smoke test
+        run: |
+          docker run -d --name app -p 3000:3000 ovw-${{ matrix.app }}
+          for i in $(seq 1 20); do curl -fsS localhost:3000/health && exit 0; sleep 1; done
+          docker logs app; exit 1

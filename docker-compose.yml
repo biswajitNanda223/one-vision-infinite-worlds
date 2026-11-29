@@ -1,0 +1,90 @@
+# Local stack:  docker compose up --build
+#   bookmyshow -> http://localhost:3001   (Postgres-backed inventory)
+#   uber       -> http://localhost:3002   (Redis GEO driver index)
+# Only the data stores (for running tests/benchmarks from your shell):
+#   docker compose up -d postgres redis
+#   export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres REDIS_URL=redis://localhost:6379
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  bookmyshow:
+    build:
+      context: .
+      args: { APP: bookmyshow }
+    environment:
+      INVENTORY: pg
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
+      PORT: "3000"
+    ports: ["3001:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    # migrate + seed the demo show, then serve
+    command: ["sh", "-c", "node db/seed.ts && exec node src/main.ts"]
+
+  uber:
+    build:
+      context: .
+      args: { APP: uber }
+    environment:
+      REDIS_URL: redis://redis:6379
+      PORT: "3000"
+    ports: ["3002:3000"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  bookmyshow-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args: { APP: bookmyshow-web }
+    environment:
+      API_UPSTREAM: bookmyshow:3000
+    ports: ["8081:80"]
+    depends_on: [bookmyshow]
+
+  # ---- Workspace platform (git is installed into this image) ----
+  workspace-platform:
+    build:
+      context: .
+      args: { APP: workspace-platform, APT_PACKAGES: git }
+    environment:
+      PORT: "3000"
+      STORAGE_ROOT: /data
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
+      ALLOW_LOCAL_EXECUTION: "false" # builds run developer code: enable only with a sandboxed runner
+      # No OIDC_ISSUER => insecure dev tokens. Fine for compose, refused when NODE_ENV=production.
+    volumes: ["workspace-data:/data"]
+    ports: ["3003:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  workspace-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args: { APP: workspace-dashboard }
+    environment:
+      API_UPSTREAM: workspace-platform:3000
+    ports: ["8082:80"]
+    depends_on: [workspace-platform]
+
+volumes:
+  workspace-data:

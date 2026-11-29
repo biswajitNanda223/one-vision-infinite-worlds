@@ -6,13 +6,21 @@
   "type": "module",
   "scripts": {
     "start": "node src/main.ts",
+    "migrate": "node db/migrate-cli.ts",
+    "seed": "node db/seed.ts",
+    "bench": "node bench/inventory-bench.ts",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "oxlint .",
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@ovw/common": "*",
-    "@ovw/http": "*"
+    "@ovw/http": "*",
+    "ioredis": "^5.11.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   },
   "mono": {
     "paths": [

@@ -1,5 +1,6 @@
 /** Stable, machine-readable error codes shared by every service. */
 export type ErrorCode =
+  | "UNAUTHENTICATED"
   | "NOT_FOUND"
   | "CONFLICT"
   | "INVALID"
@@ -9,6 +10,7 @@ export type ErrorCode =
   | "UNAVAILABLE";
 
 const HTTP_STATUS: Record<ErrorCode, number> = {
+  UNAUTHENTICATED: 401,
   NOT_FOUND: 404,
   CONFLICT: 409,
   INVALID: 400,

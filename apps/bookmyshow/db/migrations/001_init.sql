@@ -1,14 +1,9 @@
--- BookMyShow — PostgreSQL schema (reference).
--- Money is BIGINT minor units. Every table has created_at. Ids are text with a
--- type prefix (usr_, mov_, shw_, bkg_ ...) so logs are self-describing.
+-- BookMyShow service schema. Applied by db/migrate.ts (tracked in schema_migrations).
+--
+-- Service boundary: there is intentionally NO `users` table and no FK to one. Users are
+-- owned by the User service (database-per-service); we store the opaque user id only.
 
-CREATE TABLE users (
-  id          TEXT PRIMARY KEY,
-  phone       TEXT NOT NULL UNIQUE,
-  email       TEXT UNIQUE,
-  name        TEXT NOT NULL,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 -- ---------- Catalog (read-mostly; cached + replicated) ----------
 
@@ -23,8 +18,6 @@ CREATE TABLE movies (
   title         TEXT NOT NULL,
   language      TEXT NOT NULL,
   duration_min  INT  NOT NULL CHECK (duration_min > 0),
-  certificate   TEXT,
-  release_date  DATE,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -32,9 +25,6 @@ CREATE TABLE theatres (
   id          TEXT PRIMARY KEY,
   city_id     TEXT NOT NULL REFERENCES cities(id),
   name        TEXT NOT NULL,
-  address     TEXT NOT NULL,
-  lat         DOUBLE PRECISION,
-  lng         DOUBLE PRECISION,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX theatres_city_idx ON theatres (city_id);
@@ -46,14 +36,14 @@ CREATE TABLE screens (
   UNIQUE (theatre_id, name)
 );
 
--- Physical seat layout of a screen. Immutable per layout version.
+-- Physical layout. `seat_id` is the human label ("A1"), unique within a screen.
 CREATE TABLE seats (
-  id         TEXT PRIMARY KEY,
   screen_id  TEXT NOT NULL REFERENCES screens(id),
+  seat_id    TEXT NOT NULL,
   row_label  TEXT NOT NULL,
   seat_no    INT  NOT NULL,
   category   TEXT NOT NULL CHECK (category IN ('RECLINER','PREMIUM','EXECUTIVE','NORMAL')),
-  UNIQUE (screen_id, row_label, seat_no)
+  PRIMARY KEY (screen_id, seat_id)
 );
 
 CREATE TABLE shows (
@@ -64,14 +54,11 @@ CREATE TABLE shows (
   ends_at     TIMESTAMPTZ NOT NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (ends_at > starts_at),
-  -- A screen cannot run two overlapping shows.
+  -- A screen cannot run two overlapping shows. Enforced by the database.
   EXCLUDE USING gist (screen_id WITH =, tstzrange(starts_at, ends_at) WITH &&)
 );
--- Browse path: "movie M in city C from now" -> join via screens/theatres.
 CREATE INDEX shows_movie_start_idx ON shows (movie_id, starts_at);
-CREATE INDEX shows_screen_start_idx ON shows (screen_id, starts_at);
 
--- Price per seat category per show (supports dynamic pricing).
 CREATE TABLE show_prices (
   show_id   TEXT NOT NULL REFERENCES shows(id),
   category  TEXT NOT NULL,
@@ -79,39 +66,50 @@ CREATE TABLE show_prices (
   PRIMARY KEY (show_id, category)
 );
 
--- ---------- Inventory (the hot, contended table) ----------
+-- ---------- Inventory (the hot, contended tables) ----------
 
--- One row per (show, seat), created when the show is scheduled.
--- The PRIMARY KEY is the unit of contention: two buyers can never hold the same row.
+-- One row per (show, seat). The primary key is the unit of contention.
 CREATE TABLE show_seats (
   show_id          TEXT NOT NULL REFERENCES shows(id),
-  seat_id          TEXT NOT NULL REFERENCES seats(id),
+  seat_id          TEXT NOT NULL,
   status           TEXT NOT NULL DEFAULT 'AVAILABLE'
                    CHECK (status IN ('AVAILABLE','HELD','BOOKED')),
   hold_id          TEXT,
-  hold_user_id     TEXT REFERENCES users(id),
+  hold_user_id     TEXT,
   hold_expires_at  TIMESTAMPTZ,
   booking_id       TEXT,
-  version          BIGINT NOT NULL DEFAULT 0,        -- optimistic-lock / change feed
+  version          BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (show_id, seat_id),
   CHECK (status <> 'HELD'   OR (hold_id IS NOT NULL AND hold_expires_at IS NOT NULL)),
   CHECK (status <> 'BOOKED' OR booking_id IS NOT NULL)
 );
--- Seat-map read: all seats of one show (PK prefix) is already covered.
--- Janitor: find lapsed holds cheaply.
-CREATE INDEX show_seats_hold_expiry_idx ON show_seats (hold_expires_at) WHERE status = 'HELD';
+
+-- A hold is the user's reservation intent: it is what payment and expiry operate on.
+CREATE TABLE holds (
+  id          TEXT PRIMARY KEY,
+  show_id     TEXT NOT NULL REFERENCES shows(id),
+  user_id     TEXT NOT NULL,
+  seat_ids    TEXT[] NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('ACTIVE','PAYING','CONFIRMED','RELEASED','EXPIRED')),
+  expires_at  TIMESTAMPTZ NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Janitor: find lapsed holds without scanning the table.
+CREATE INDEX holds_expiry_idx ON holds (expires_at) WHERE status = 'ACTIVE';
 
 -- ---------- Bookings & payments ----------
 
 CREATE TABLE bookings (
   id               TEXT PRIMARY KEY,
-  user_id          TEXT NOT NULL REFERENCES users(id),
+  user_id          TEXT NOT NULL,
   show_id          TEXT NOT NULL REFERENCES shows(id),
+  hold_id          TEXT NOT NULL UNIQUE REFERENCES holds(id),
   amount           BIGINT NOT NULL CHECK (amount >= 0),
-  status           TEXT NOT NULL CHECK (status IN ('PENDING','CONFIRMED','CANCELLED','FAILED')),
+  status           TEXT NOT NULL CHECK (status IN ('CONFIRMED','CANCELLED')),
+  payment_ref      TEXT NOT NULL,
   idempotency_key  TEXT NOT NULL,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  -- Same user + same key => same booking. This is the double-click/retry guard.
+  -- Same user + same key => same booking. The retry / double-click guard.
   UNIQUE (user_id, idempotency_key)
 );
 CREATE INDEX bookings_user_idx ON bookings (user_id, created_at DESC);
@@ -126,52 +124,24 @@ CREATE TABLE booking_seats (
 );
 
 CREATE TABLE payments (
-  id               TEXT PRIMARY KEY,
+  id               TEXT PRIMARY KEY,           -- gateway payment reference
   booking_id       TEXT NOT NULL REFERENCES bookings(id),
-  gateway_ref      TEXT,
   amount           BIGINT NOT NULL,
-  status           TEXT NOT NULL CHECK (status IN ('INITIATED','CAPTURED','FAILED','REFUNDED')),
-  idempotency_key  TEXT NOT NULL UNIQUE,
+  status           TEXT NOT NULL CHECK (status IN ('CAPTURED','REFUND_PENDING','REFUNDED')),
+  idempotency_key  TEXT NOT NULL,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Transactional outbox: written in the same TX as the booking, relayed to Kafka.
--- Guarantees "booking confirmed" and "event published" never diverge.
+-- Transactional outbox: written in the SAME transaction as the booking change and
+-- relayed to Kafka, so "state changed" and "event published" cannot diverge.
 CREATE TABLE outbox (
   id            BIGSERIAL PRIMARY KEY,
   aggregate     TEXT NOT NULL,
   aggregate_id  TEXT NOT NULL,
-  type          TEXT NOT NULL,           -- e.g. BookingConfirmed
+  type          TEXT NOT NULL,
   payload       JSONB NOT NULL,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   published_at  TIMESTAMPTZ
 );
 CREATE INDEX outbox_unpublished_idx ON outbox (id) WHERE published_at IS NULL;
-
--- ---------- The critical queries ----------
-
--- HOLD seats (all-or-nothing). Run inside one TX; if rowcount <> number of
--- requested seats, ROLLBACK and return 409. No SELECT-then-UPDATE race exists
--- because the condition and the write are one atomic statement.
---
---   UPDATE show_seats
---      SET status='HELD', hold_id=$hold, hold_user_id=$user,
---          hold_expires_at = now() + interval '5 minutes', version = version + 1
---    WHERE show_id = $show
---      AND seat_id = ANY($seats)
---      AND (status = 'AVAILABLE' OR (status = 'HELD' AND hold_expires_at < now()));
---
--- CONFIRM (after payment captured):
---
---   UPDATE show_seats
---      SET status='BOOKED', booking_id=$booking, hold_id=NULL, hold_expires_at=NULL,
---          version = version + 1
---    WHERE show_id=$show AND hold_id=$hold AND status='HELD';
---
--- SEAT MAP (served from Redis/replica; cheap, eventually consistent is fine
--- because the HOLD statement above is the real arbiter):
---
---   SELECT seat_id,
---          CASE WHEN status='HELD' AND hold_expires_at < now() THEN 'AVAILABLE' ELSE status END
---     FROM show_seats WHERE show_id = $show;

@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assertBoundaries,
+  findBrokenLinks,
   findImports,
+  findUnownedProjects,
+  findVersionConflicts,
+  parseCodeowners,
   resolveProject,
   sparsePaths,
   transitiveDeps,
+  validateCommitMessage,
 } from "./lib.mjs";
 
 const projects = [
@@ -69,4 +74,55 @@ test("boundaries: allowed and forbidden imports", () => {
     { file: "apps/uber/src/a.ts", spec: "@ovw/geo/src/haversine.ts" },
   ];
   assert.equal(assertBoundaries(uber, projects, bad).length, 4);
+});
+
+test("one-version policy flags divergent ranges and ignores internal packages", () => {
+  const conflicts = findVersionConflicts([
+    { project: "a", deps: { pg: "^8.1.0", "@ovw/x": "*" } },
+    { project: "b", deps: { pg: "^8.1.0", react: "^19.0.0" } },
+    { project: "c", deps: { pg: "^7.0.0", "@ovw/x": "^1" } },
+  ]);
+  assert.equal(conflicts.length, 1);
+  assert.match(conflicts[0], /"pg".*\^8\.1\.0 \(a, b\).*\^7\.0\.0 \(c\)/);
+  assert.deepEqual(
+    findVersionConflicts([
+      { project: "a", deps: { pg: "1" } },
+      { project: "b", deps: { pg: "1" } },
+    ]),
+    [],
+  );
+});
+
+test("CODEOWNERS: the catch-all does not count as ownership", () => {
+  const rules = parseCodeowners("# c\n*  @a\n/apps/uber/  @b @c\n\n/libs/ @d\n");
+  assert.deepEqual(
+    rules.map((r) => r.pattern),
+    ["*", "/apps/uber/", "/libs/"],
+  );
+  const projects = [{ dir: "apps/uber" }, { dir: "libs/geo" }, { dir: "apps/new-thing" }];
+  assert.deepEqual(findUnownedProjects(projects, rules), [
+    "apps/new-thing has no dedicated CODEOWNERS entry",
+  ]);
+});
+
+test("conventional commit subjects", () => {
+  assert.equal(validateCommitMessage("feat(uber): add surge\n\nbody"), null);
+  assert.equal(validateCommitMessage("fix!: drop old api"), null);
+  assert.equal(validateCommitMessage("Merge branch 'x'"), null);
+  assert.match(validateCommitMessage("added stuff"), /type\(scope\)/);
+  assert.match(validateCommitMessage("feat: "), /type\(scope\)/);
+});
+
+test("broken relative markdown links are found, external and anchors ignored", () => {
+  const files = [
+    {
+      path: "docs/a.md",
+      text: "[ok](b.md) [web](https://x.y) [anchor](#h) [bad](missing.md#s)",
+    },
+  ];
+  const exists = (p) => p === "docs/b.md";
+  const resolve = (from, rel) => "docs/" + rel.split("#")[0];
+  assert.deepEqual(findBrokenLinks(files, exists, resolve), [
+    "docs/a.md: broken link missing.md",
+  ]);
 });
