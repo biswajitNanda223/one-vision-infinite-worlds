@@ -28,31 +28,69 @@ import {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WORKSPACE_ROOTS = ["apps", "libs"];
 
-/** Reads every package under apps/* and libs/* that is present on disk. */
-function loadProjects() {
-  const projects = [];
+/** Project directories: the union of what git knows (HEAD) and what is on disk. */
+function projectDirs() {
+  const dirs = new Set();
+  try {
+    const out = execFileSync(
+      "git",
+      ["ls-tree", "--name-only", "HEAD", ...WORKSPACE_ROOTS.map((g) => `${g}/`)],
+      {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    for (const line of out.split("\n")) if (line) dirs.add(line);
+  } catch {
+    // not a git checkout (tarball): rely on disk only
+  }
   for (const group of WORKSPACE_ROOTS) {
     const groupDir = join(root, group);
     if (!existsSync(groupDir)) continue;
-    for (const entry of readdirSync(groupDir)) {
-      const dir = join(groupDir, entry);
-      const manifest = join(dir, "package.json");
-      if (!statSync(dir).isDirectory() || !existsSync(manifest)) continue;
-      const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-      const internal = Object.keys({
-        ...pkg.dependencies,
-        ...pkg.devDependencies,
-        ...pkg.peerDependencies,
-      }).filter((n) => n.startsWith("@ovw/"));
-      projects.push({
-        name: pkg.name,
-        short: entry,
-        kind: group === "apps" ? "app" : "lib",
-        dir: `${group}/${entry}`,
-        deps: internal,
-        extraPaths: pkg.mono?.paths ?? [],
-      });
-    }
+    for (const entry of readdirSync(groupDir)) dirs.add(`${group}/${entry}`);
+  }
+  return [...dirs].sort();
+}
+
+/** package.json from disk if checked out; otherwise lazily from git (a partial clone fetches just that blob). */
+function readManifest(dir) {
+  const onDisk = join(root, dir, "package.json");
+  if (existsSync(onDisk)) return JSON.parse(readFileSync(onDisk, "utf8"));
+  try {
+    const text = execFileSync("git", ["show", `HEAD:${dir}/package.json`], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return JSON.parse(text);
+  } catch {
+    return undefined; // a directory without a package.json is not a project
+  }
+}
+
+/**
+ * The full project graph, even in a sparse checkout where most projects are NOT on disk.
+ * This is what lets `mono checkout uber` work before apps/ and libs/ exist locally.
+ */
+function loadProjects() {
+  const projects = [];
+  for (const dir of projectDirs()) {
+    const pkg = readManifest(dir);
+    if (!pkg?.name) continue;
+    const internal = Object.keys({
+      ...pkg.dependencies,
+      ...pkg.devDependencies,
+      ...pkg.peerDependencies,
+    }).filter((n) => n.startsWith("@ovw/"));
+    projects.push({
+      name: pkg.name,
+      short: dir.split("/")[1],
+      kind: dir.startsWith("apps/") ? "app" : "lib",
+      dir,
+      deps: internal,
+      extraPaths: pkg.mono?.paths ?? [],
+    });
   }
   return projects;
 }
@@ -164,6 +202,7 @@ switch (cmd) {
     const projects = loadProjects();
     const violations = [];
     for (const p of projects) {
+      if (!existsSync(join(root, p.dir))) continue; // not checked out (sparse)
       const files = [];
       walk(join(root, p.dir), files);
       const found = files.flatMap((f) =>
