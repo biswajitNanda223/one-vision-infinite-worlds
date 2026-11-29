@@ -1,7 +1,7 @@
 import type { Clock } from "@ovw/common";
 import { encodeGeohash } from "@ovw/geo";
 import type { LatLng } from "@ovw/geo";
-import type { DriverLocationIndex } from "./location-index.ts";
+import type { DriverIndex } from "./location-index.ts";
 import type { Money, VehicleType } from "./types.ts";
 
 export interface RateCard {
@@ -45,13 +45,13 @@ export function computeFare(
 export class SurgeTracker {
   private readonly requests = new Map<string, number[]>();
   private readonly clock: Clock;
-  private readonly index: DriverLocationIndex;
+  private readonly index: DriverIndex;
   private readonly windowMs: number;
   private readonly radiusKm: number;
 
   constructor(opts: {
     clock: Clock;
-    index: DriverLocationIndex;
+    index: DriverIndex;
     windowMs?: number;
     radiusKm?: number;
   }) {
@@ -68,12 +68,12 @@ export class SurgeTracker {
     this.requests.set(cell, list);
   }
 
-  multiplier(at: LatLng): number {
+  async multiplier(at: LatLng): Promise<number> {
     const cell = encodeGeohash(at, 5);
     const cutoff = this.clock.now() - this.windowMs;
     const recent = (this.requests.get(cell) ?? []).filter((t) => t > cutoff);
     this.requests.set(cell, recent);
-    const supply = Math.max(1, this.index.countAvailableNear(at, this.radiusKm));
+    const supply = Math.max(1, await this.index.countAvailableNear(at, this.radiusKm));
     const ratio = recent.length / supply;
     if (ratio <= 1) return 1;
     return Math.min(MAX_SURGE, Math.round((1 + (ratio - 1) * 0.5) * 10) / 10);

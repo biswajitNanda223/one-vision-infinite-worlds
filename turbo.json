@@ -12,7 +12,8 @@
     "test": {
       "dependsOn": ["^typecheck"],
       "inputs": ["src/**", "test/**", "package.json"],
-      "outputs": []
+      "outputs": [],
+      "env": ["DATABASE_URL", "REDIS_URL"]
     }
   }
 }

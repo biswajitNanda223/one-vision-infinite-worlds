@@ -1,9 +1,9 @@
 import { AppError, newId } from "@ovw/common";
 import type { Clock } from "@ovw/common";
-import type { Catalog } from "./catalog.ts";
+import type { CatalogReader } from "./catalog.ts";
 import type { SeatInventory } from "./inventory.ts";
 import type { PaymentGateway } from "./payments.ts";
-import type { Booking, Hold, Money } from "./types.ts";
+import type { Booking, BookingSeat, Hold, Money } from "./types.ts";
 
 export const MAX_SEATS_PER_BOOKING = 6;
 
@@ -18,18 +18,29 @@ export const DEFAULT_CONFIG: BookingConfig = {
 };
 
 interface Deps {
-  catalog: Catalog;
+  catalog: CatalogReader;
   inventory: SeatInventory;
   payments: PaymentGateway;
   clock: Clock;
   config?: BookingConfig;
 }
 
+interface CheckoutInput {
+  userId: string;
+  holdId: string;
+  idempotencyKey: string;
+  paymentToken: string;
+}
+
 export class BookingService {
   private readonly d: Required<Deps>;
-  private readonly bookings = new Map<string, Booking>();
-  /** `${userId}:${idempotencyKey}` -> in-flight/finished result. Stores the PROMISE so concurrent retries coalesce. */
-  private readonly idempotent = new Map<
+  /**
+   * `${userId}:${idempotencyKey}` -> in-flight result. Stores the PROMISE so concurrent retries
+   * on THIS instance coalesce into one charge. Across instances the guarantee comes from the
+   * store (idempotent confirm per hold, UNIQUE(user_id, idempotency_key)) and from the
+   * gateway deduplicating on the same key.
+   */
+  private readonly inflight = new Map<
     string,
     { holdId: string; result: Promise<Booking> }
   >();
@@ -40,23 +51,23 @@ export class BookingService {
 
   /** Register a show's seats in inventory (done once when a show is scheduled). */
   async openShow(showId: string): Promise<void> {
-    const show = this.d.catalog.getShow(showId);
-    const screen = this.d.catalog.getScreen(show.screenId);
+    const show = await this.d.catalog.getShow(showId);
+    const screen = await this.d.catalog.getScreen(show.screenId);
     await this.d.inventory.initShow(
       showId,
       screen.seats.map((s) => s.id),
     );
   }
 
-  private priceOf(showId: string, seatIds: string[]): Money {
-    const show = this.d.catalog.getShow(showId);
-    const screen = this.d.catalog.getScreen(show.screenId);
+  private async priceSeats(showId: string, seatIds: string[]): Promise<BookingSeat[]> {
+    const show = await this.d.catalog.getShow(showId);
+    const screen = await this.d.catalog.getScreen(show.screenId);
     const byId = new Map(screen.seats.map((s) => [s.id, s]));
-    return seatIds.reduce((sum, id) => {
+    return seatIds.map((id) => {
       const seat = byId.get(id);
       if (!seat) throw new AppError("INVALID", `unknown seat ${id}`);
-      return sum + show.priceByCategory[seat.category];
-    }, 0);
+      return { seatId: id, price: show.priceByCategory[seat.category] };
+    });
   }
 
   /** Step 1 of the funnel: user picks seats; we lock them for a few minutes. */
@@ -68,28 +79,23 @@ export class BookingService {
     if (input.seatIds.length > MAX_SEATS_PER_BOOKING) {
       throw new AppError("INVALID", `at most ${MAX_SEATS_PER_BOOKING} seats per booking`);
     }
-    const show = this.d.catalog.getShow(input.showId);
+    const show = await this.d.catalog.getShow(input.showId);
     if (show.startsAt <= this.d.clock.now())
       throw new AppError("INVALID", "show already started");
-    const amount = this.priceOf(input.showId, input.seatIds);
+    const seats = await this.priceSeats(input.showId, input.seatIds);
     const hold = await this.d.inventory.hold(
       input.showId,
       input.userId,
       input.seatIds,
       this.d.config.holdTtlMs,
     );
-    return { ...hold, amount };
+    return { ...hold, amount: seats.reduce((sum, s) => sum + s.price, 0) };
   }
 
   /** Step 2: pay. Safe to retry with the same idempotencyKey (network flaps, double-clicks). */
-  checkout(input: {
-    userId: string;
-    holdId: string;
-    idempotencyKey: string;
-    paymentToken: string;
-  }): Promise<Booking> {
+  checkout(input: CheckoutInput): Promise<Booking> {
     const key = `${input.userId}:${input.idempotencyKey}`;
-    const existing = this.idempotent.get(key);
+    const existing = this.inflight.get(key);
     if (existing) {
       if (existing.holdId !== input.holdId) {
         return Promise.reject(
@@ -99,28 +105,36 @@ export class BookingService {
       return existing.result;
     }
     const result = this.runCheckout(input);
-    this.idempotent.set(key, { holdId: input.holdId, result });
-    // A failed attempt must not poison the key forever for transient failures.
-    result.catch(() => {
-      if (this.idempotent.get(key)?.result === result) this.idempotent.delete(key);
-    });
+    this.inflight.set(key, { holdId: input.holdId, result });
+    // Only coalesce while running; the durable record is the booking itself.
+    const clear = (): void => {
+      if (this.inflight.get(key)?.result === result) this.inflight.delete(key);
+    };
+    result.then(clear, clear);
     return result;
   }
 
-  private async runCheckout(input: {
-    userId: string;
-    holdId: string;
-    idempotencyKey: string;
-    paymentToken: string;
-  }): Promise<Booking> {
+  private async runCheckout(input: CheckoutInput): Promise<Booking> {
     const { inventory, payments, clock, config } = this.d;
+
+    // 0. A retry that arrives after the first attempt finished (or on another instance).
+    const prior = await inventory.findBookingByHold(input.holdId);
+    if (prior) {
+      if (prior.userId !== input.userId) throw new AppError("FORBIDDEN", "not your hold");
+      if (prior.idempotencyKey !== input.idempotencyKey) {
+        throw new AppError("CONFLICT", "hold already converted to a booking");
+      }
+      return prior;
+    }
+
     // 1. Freeze the hold so it cannot expire (and be sold to someone else) mid-payment.
     const hold = await inventory.beginPayment(
       input.holdId,
       input.userId,
       config.paymentGraceMs,
     );
-    const amount = this.priceOf(hold.showId, hold.seatIds);
+    const seats = await this.priceSeats(hold.showId, hold.seatIds);
+    const amount = seats.reduce((sum, s) => sum + s.price, 0);
 
     // 2. Charge. A decline releases the seats immediately (user can retry from scratch).
     let paymentRef: string;
@@ -135,44 +149,43 @@ export class BookingService {
       throw err;
     }
 
-    // 3. Commit. If this fails AFTER money moved we must compensate with a refund.
-    const bookingId = newId("bkg");
+    // 3. Commit atomically (seats BOOKED + booking + payment + outbox). If this fails AFTER
+    //    money moved we must compensate with a refund.
     try {
-      await inventory.confirm(hold.id, bookingId);
+      return await inventory.confirm(hold.id, {
+        id: newId("bkg"),
+        userId: input.userId,
+        showId: hold.showId,
+        holdId: hold.id,
+        seats,
+        amount,
+        status: "CONFIRMED",
+        paymentRef,
+        idempotencyKey: input.idempotencyKey,
+        createdAt: clock.now(),
+      });
     } catch (err) {
       await payments.refund(paymentRef, amount);
       throw err;
     }
-    const booking: Booking = {
-      id: bookingId,
-      userId: input.userId,
-      showId: hold.showId,
-      seatIds: hold.seatIds,
-      amount,
-      status: "CONFIRMED",
-      paymentRef,
-      createdAt: clock.now(),
-    };
-    this.bookings.set(booking.id, booking);
-    return booking;
   }
 
-  getBooking(id: string, userId: string): Booking {
-    const booking = this.bookings.get(id);
+  async getBooking(id: string, userId: string): Promise<Booking> {
+    const booking = await this.d.inventory.getBooking(id);
     if (!booking) throw new AppError("NOT_FOUND", `booking ${id} not found`);
     if (booking.userId !== userId) throw new AppError("FORBIDDEN", "not your booking");
     return booking;
   }
 
   async cancel(bookingId: string, userId: string): Promise<Booking> {
-    const booking = this.getBooking(bookingId, userId);
-    if (booking.status === "CANCELLED") return booking; // idempotent
-    const show = this.d.catalog.getShow(booking.showId);
+    const current = await this.getBooking(bookingId, userId);
+    if (current.status === "CANCELLED") return current; // idempotent
+    const show = await this.d.catalog.getShow(current.showId);
     if (show.startsAt <= this.d.clock.now())
       throw new AppError("INVALID", "show already started");
-    booking.status = "CANCELLED";
-    await this.d.inventory.releaseBooked(booking.showId, booking.seatIds, booking.id);
-    await this.d.payments.refund(booking.paymentRef, booking.amount);
+    const { booking, changed } = await this.d.inventory.cancelBooking(bookingId);
+    // Only the call that actually flipped the state issues the refund (exactly once).
+    if (changed) await this.d.payments.refund(booking.paymentRef, booking.amount);
     return booking;
   }
 

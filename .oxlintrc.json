@@ -37,6 +37,14 @@
       "rules": {
         "no-console": "off"
       }
+    },
+    {
+      "files": ["**/test/**", "**/bench/**"],
+      "rules": {
+        "max-lines-per-function": "off",
+        "max-lines": "off",
+        "no-console": "off"
+      }
     }
   ]
 }

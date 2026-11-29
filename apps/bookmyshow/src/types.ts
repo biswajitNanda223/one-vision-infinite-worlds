@@ -57,13 +57,20 @@ export interface Hold {
 
 export type BookingStatus = "CONFIRMED" | "CANCELLED";
 
+export interface BookingSeat {
+  seatId: string;
+  price: Money; // price actually charged, frozen at booking time
+}
+
 export interface Booking {
   id: string;
   userId: string;
   showId: string;
-  seatIds: string[];
+  holdId: string;
+  seats: BookingSeat[];
   amount: Money;
   status: BookingStatus;
   paymentRef: string;
+  idempotencyKey: string;
   createdAt: number;
 }
