@@ -8,6 +8,7 @@ import { DriverLocationIndex } from "../src/location-index.ts";
 import { RecordingNotifier } from "../src/notifier.ts";
 import { SurgeTracker } from "../src/pricing.ts";
 import { RideService } from "../src/ride-service.ts";
+import { DROPOFF as dropoff, PICKUP as pickup } from "./support.ts";
 
 test("HTTP end-to-end ride: register -> online -> request -> accept -> arrive -> start -> complete", async () => {
   const index = new DriverLocationIndex();
@@ -26,9 +27,8 @@ test("HTTP end-to-end ride: register -> online -> request -> accept -> arrive ->
       body: JSON.stringify(body ?? {}),
       headers: { "content-type": "application/json", ...headers },
     });
-  const pickup = { lat: 12.9755, lng: 77.6065 };
-  const dropoff = { lat: 12.9352, lng: 77.6245 };
   try {
+    assert.equal((await fetch(`${base}/ready`)).status, 200);
     assert.equal(
       (await post("/drivers", { id: "d1", name: "Asha", vehicleType: "MINI" })).status,
       201,
@@ -50,8 +50,7 @@ test("HTTP end-to-end ride: register -> online -> request -> accept -> arrive ->
 
     const d = { "x-driver-id": "d1" };
     for (const step of ["accept", "arrive", "start", "complete"]) {
-      const res = await post(`/trips/${trip.id}/${step}`, {}, d);
-      assert.equal(res.status, 200, step);
+      assert.equal((await post(`/trips/${trip.id}/${step}`, {}, d)).status, 200, step);
     }
     const view = (await (await fetch(`${base}/trips/${trip.id}`)).json()) as {
       trip: { status: string; finalFare: number };

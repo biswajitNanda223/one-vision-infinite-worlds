@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server } from "node:http";
-import { AppError } from "@ovw/common";
+import { AppError, nullLogger } from "@ovw/common";
+import type { Logger } from "@ovw/common";
 
 export interface RequestContext {
   params: Record<string, string>;
@@ -80,9 +81,11 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-export function createJsonServer(router: Router): Server {
+export function createJsonServer(router: Router, opts: { logger?: Logger } = {}): Server {
+  const log = opts.logger ?? nullLogger;
   return createServer((req, res) => {
     void (async () => {
+      const startedAt = performance.now();
       let status = 200;
       let payload: unknown;
       try {
@@ -102,12 +105,23 @@ export function createJsonServer(router: Router): Server {
           status = err.httpStatus;
           payload = { error: { code: err.code, message: err.message } };
         } else {
+          log.error("unhandled error", {
+            method: req.method,
+            url: req.url,
+            err: err instanceof Error ? (err.stack ?? err.message) : String(err),
+          });
           status = 500;
           payload = { error: { code: "INTERNAL", message: "internal error" } };
         }
       }
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(payload));
+      log.info("request", {
+        method: req.method,
+        path: (req.url ?? "").split("?")[0],
+        status,
+        ms: Math.round((performance.now() - startedAt) * 10) / 10,
+      });
     })();
   });
 }
