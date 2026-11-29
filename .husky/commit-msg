@@ -1,0 +1,3 @@
+#!/bin/sh
+# Conventional Commits: "type(scope): summary". See tools/mono/lib.mjs for the rule.
+node tools/mono/mono.mjs commit-msg "$1"

@@ -1,0 +1,19 @@
+{
+  "name": "@ovw/depgraph",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Polyglot project discovery and dependency graph: resolve, explain, cycles, affected.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint .",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.9.1"
+  }
+}
