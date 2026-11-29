@@ -45,6 +45,31 @@
         "max-lines": "off",
         "no-console": "off"
       }
+    },
+    {
+      "files": [
+        "apps/workspace-platform/src/http/api.ts",
+        "apps/workspace-platform/src/adapters/store-*.ts"
+      ],
+      "rules": {
+        "max-lines-per-function": "off"
+      }
+    },
+    {
+      "files": [
+        "apps/workspace-platform/src/services/workspaces.ts",
+        "apps/workspace-platform/src/adapters/git-cli.ts"
+      ],
+      "rules": {
+        "max-lines": [
+          "warn",
+          {
+            "max": 650,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
     }
   ]
 }

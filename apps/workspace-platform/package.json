@@ -1,0 +1,29 @@
+{
+  "name": "@ovw/workspace-platform",
+  "version": "0.0.0",
+  "private": true,
+  "description": "CitC-inspired developer workspace platform: sparse/partial workspaces, dependency-aware selection, builds and change requests.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts",
+    "migrate": "node db/migrate-cli.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint .",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@ovw/common": "*",
+    "@ovw/depgraph": "*",
+    "@ovw/http": "*",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  },
+  "mono": {
+    "paths": [
+      "docs/workspace-platform"
+    ]
+  }
+}
