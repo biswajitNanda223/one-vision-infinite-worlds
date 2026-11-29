@@ -1,6 +1,12 @@
 # BookMyShow 03: Data model
 
-Full DDL: [`apps/bookmyshow/db/schema.sql`](../../../apps/bookmyshow/db/schema.sql).
+Full DDL: [`apps/bookmyshow/db/migrations/001_init.sql`](../../../apps/bookmyshow/db/migrations/001_init.sql).
+Migrations are versioned files applied by `db/migrate.ts` (an advisory-locked runner that records
+what it applied in `schema_migrations`, safe to run from many pods at once).
+
+> **Service boundary.** There is no `users` table and no foreign key to one: users belong to the
+> User service (database-per-service). This service stores the opaque `user_id` only. In the ER
+> diagram below, `USER` is an external entity.
 
 ## Why a relational database here
 
@@ -40,6 +46,13 @@ erDiagram
 | **Static layout**     | `cities, theatres, screens, seats`                      | Rarely changes | Cache hard, replicate                                |
 | **Schedule**          | `movies, shows, show_prices`                            | Changes daily  | Cache with TTL, invalidate on write                  |
 | **Inventory + money** | `show_seats, bookings, booking_seats, payments, outbox` | Hot, contended | Primary only, strong consistency, shard by `show_id` |
+
+### `holds`: the reservation intent
+
+A `holds` row (`id, show_id, user_id, seat_ids[], status, expires_at`) is what payment and expiry
+operate on; `show_seats` rows point back to it via `hold_id`. Status moves
+`ACTIVE → PAYING → CONFIRMED`, or `ACTIVE/PAYING → RELEASED/EXPIRED`. Every transition locks the hold
+row (`SELECT ... FOR UPDATE`), so concurrent pay/cancel/expire on one hold serialise.
 
 ### `show_seats`: the contended table
 

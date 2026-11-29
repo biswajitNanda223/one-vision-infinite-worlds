@@ -2,23 +2,34 @@
 
 ## Where each idea lives in the code
 
-| Concept                               | File                                           |
-| ------------------------------------- | ---------------------------------------------- |
-| Geohash, haversine                    | `libs/geo/src/`                                |
-| Live driver index, ring search        | `apps/uber/src/location-index.ts`              |
-| Fare formula, surge                   | `apps/uber/src/pricing.ts`                     |
-| Trip state machine                    | `apps/uber/src/trip-state.ts`                  |
-| Dispatch, offers, timeouts, lifecycle | `apps/uber/src/ride-service.ts`                |
-| HTTP API                              | `apps/uber/src/api.ts` (router in `libs/http`) |
-| SQL schema                            | `apps/uber/db/schema.sql`                      |
+| Concept                                                                        | File                                           |
+| ------------------------------------------------------------------------------ | ---------------------------------------------- |
+| Geohash, haversine                                                             | `libs/geo/src/`                                |
+| Index port (`DriverIndex`) + in-memory grid with cell pruning                  | `apps/uber/src/location-index.ts`              |
+| **Redis GEO** index (`GEOADD`/`GEOSEARCH`, liveness, atomic availability flip) | `apps/uber/src/redis-index.ts`                 |
+| Fare formula, surge                                                            | `apps/uber/src/pricing.ts`                     |
+| Trip state machine                                                             | `apps/uber/src/trip-state.ts`                  |
+| Dispatch, offers, timeouts, dead-driver sweep, lifecycle                       | `apps/uber/src/ride-service.ts`                |
+| HTTP API (`/health`, `/ready`, ...)                                            | `apps/uber/src/api.ts` (router in `libs/http`) |
+| SQL schema                                                                     | `apps/uber/db/schema.sql`                      |
+| Same index contract on both backends                                           | `apps/uber/test/location-index.test.ts`        |
+| Dispatch logic run on both backends                                            | `apps/uber/test/ride-service.test.ts`          |
+| Benchmark                                                                      | `apps/uber/bench/index-bench.ts`               |
+
+> **What is and is not production-grade.** The driver **index** has an in-memory and a Redis
+> implementation behind one port. Driver and **trip state** (`RideService`) is still in-process
+> memory, so dispatch runs on a single instance. Moving it to Postgres/Redis means turning each
+> "claim" into a conditional write (see [04](04-dispatch-and-matching.md)) and loading/saving a
+> versioned trip row; `db/schema.sql` already has the table shapes and partial unique indexes.
 
 ## Run it
 
 ```bash
-npm run mono -- checkout uber          # (optional) fetch only this project + deps
 npm ci --workspace=@ovw/uber --include-workspace-root
-npm test --workspace=@ovw/uber
-npm start --workspace=@ovw/uber        # :3002
+npm test --workspace=@ovw/uber                 # redis tests are skipped unless REDIS_URL is set
+npm start --workspace=@ovw/uber                # :3002, in-memory index
+REDIS_URL=redis://localhost:6379 npm start --workspace=@ovw/uber   # Redis GEO index
+REDIS_URL=redis://localhost:6379 npm run bench --workspace=@ovw/uber
 ```
 
 ```bash

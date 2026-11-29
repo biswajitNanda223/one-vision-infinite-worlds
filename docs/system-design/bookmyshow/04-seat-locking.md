@@ -46,28 +46,38 @@ failure mode (lock service down means nobody books).
 
 ## The right answer: conditional write + expiring reservation
 
-Make **the condition and the write one atomic statement**, and represent "reserved while
-the user pays" as _data with an expiry_ instead of a held lock.
+Make **the condition and the write one atomic step**, and represent "reserved while the user pays"
+as _data with an expiry_ instead of a held lock. This is the actual code in
+`apps/bookmyshow/src/pg/pg-inventory.ts`:
 
 ```sql
-UPDATE show_seats
-   SET status='HELD', hold_id=$hold, hold_user_id=$user,
-       hold_expires_at = now() + interval '5 minutes'
- WHERE show_id = $show
-   AND seat_id = ANY($seats)
-   AND (status = 'AVAILABLE'
-        OR (status = 'HELD' AND hold_expires_at < now()));   -- expired holds are free
--- rowcount < cardinality($seats)  =>  ROLLBACK, return 409
+BEGIN;
+-- 1. Lock exactly the seats we can take, in a FIXED ORDER. The availability test is part of
+--    the locking query, so a loser that was waiting on the lock re-checks it after wake-up.
+SELECT seat_id FROM show_seats
+ WHERE show_id = $1 AND seat_id = ANY($2)
+   AND (status = 'AVAILABLE' OR (status = 'HELD' AND hold_expires_at <= $3))  -- expired = free
+ ORDER BY seat_id
+   FOR UPDATE;
+-- 2. rowCount <> number of requested seats  =>  ROLLBACK, return 409 (all or nothing)
+-- 3. Otherwise claim them and record the hold, still inside the same transaction:
+UPDATE show_seats SET status='HELD', hold_id=$4, hold_user_id=$5, hold_expires_at=$6,
+                      version = version + 1
+ WHERE show_id = $1 AND seat_id = ANY($2);
+INSERT INTO holds (id, show_id, user_id, seat_ids, status, expires_at) VALUES (...);
+COMMIT;
 ```
 
-- The `WHERE` clause _is_ the check. The database's row lock serialises two
-  competing updates to F7: the second sees `HELD` after the first commits and matches
-  zero rows.
-- **All-or-nothing:** if only 3 of 4 seats matched, we roll back and the user sees
-  "some seats were just taken" instead of ending up with a broken partial hold.
+- The `WHERE` clause _is_ the check. Two buyers of F7 both reach the `FOR UPDATE`; the database lets
+  one through and makes the other **wait for that row lock**. When the first commits, Postgres
+  re-evaluates the second's `WHERE` against the new row (now `HELD`), finds nothing, and the second
+  gets `409`. There is no gap between check and write.
+- **All-or-nothing:** if only 3 of 4 seats matched, we roll back and the user sees "some seats were
+  just taken" instead of a broken partial hold.
 - **Expiry is part of the predicate.** An abandoned hold becomes buyable the instant
-  `hold_expires_at` passes. **Correctness never depends on a background job**; the
-  janitor (`sweepExpired`) only keeps data tidy. This is called _lazy expiry_.
+  `hold_expires_at` passes. **Correctness never depends on a background job**; the janitor
+  (`sweepExpired`) only keeps data tidy. This is called _lazy expiry_.
+- Locks live for a few milliseconds (one short transaction), never for human payment time.
 
 ### Avoiding deadlocks
 
@@ -120,30 +130,40 @@ sequenceDiagram
 - Code stores the **in-flight promise** by key, so three concurrent retries coalesce into
   _one_ charge. Test: "retrying checkout with the same idempotency key charges exactly once".
 
-## Two ways to implement the hold store
+## Three implementations, one contract
 
-|                         | **Postgres conditional UPDATE** (default)  | **Redis + Lua** (for the extreme hot show)                                         |
-| ----------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------- |
-| Atomicity               | Row locks inside a transaction             | Lua script executes atomically on a single thread                                  |
-| TTL                     | `hold_expires_at` column, lazy expiry      | `SET key val NX PX 300000` per seat, native TTL                                    |
-| Durability              | Durable, one source of truth               | Needs the DB as the final source of truth (hold in Redis, **confirm in Postgres**) |
-| Throughput per hot show | ~hundreds-low thousands/s (row-lock bound) | ~100k ops/s                                                                        |
-| Complexity              | Low                                        | Higher: two systems, recovery on Redis loss                                        |
+`SeatInventory` (`src/inventory.ts`) is a port. Three implementations satisfy the **same 13-test
+contract suite** (`test/inventory.contract.test.ts`), which runs against all of them:
 
-Redis variant, per request, one Lua script:
+|                                   | **In-memory**                                      | **Postgres** (default)                        | **Redis + Lua** (hot shows)                             |
+| --------------------------------- | -------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------- |
+| Atomicity                         | No `await` in the critical section (single thread) | Ordered `FOR UPDATE` locks in one transaction | A Lua script runs atomically (Redis is single-threaded) |
+| TTL                               | lazy expiry                                        | `hold_expires_at`, lazy expiry                | per-seat expiry stored in the cell, lazy expiry         |
+| Durability                        | none (tests/demo)                                  | durable, system of record                     | needs Postgres as final authority in production         |
+| Measured here, 50-way concurrency | ~260k holds/s                                      | ~3.5k holds/s                                 | ~83k holds/s                                            |
+| Complexity                        | trivial                                            | low                                           | higher: two systems, recovery on Redis loss             |
+
+Numbers are from this repo's benchmark on a 4-core sandbox with Postgres and Redis on the same
+machine; see [benchmarks](../benchmarks.md) for what they do and do not mean.
+
+The Redis variant (`src/redis/scripts.ts`) stores each seat as a hash field
+(`H|<holdId>|<expiresAt>` or `B|<bookingId>`) and the hold script is, in essence:
 
 ```lua
--- KEYS = seat keys, ARGV[1]=holdId, ARGV[2]=ttl_ms
-for _, k in ipairs(KEYS) do
-  if redis.call('EXISTS', k) == 1 then return 0 end      -- any taken => fail
-end
-for _, k in ipairs(KEYS) do redis.call('SET', k, ARGV[1], 'PX', ARGV[2]) end
-return 1
+for each requested seat: if it is BOOKED, or HELD with expiry > now  ->  return CONFLICT
+for each requested seat: HSET inv <seat> 'H|<holdId>|<expiresAt>'
 ```
 
-Start with Postgres. Add Redis only when measurements show a single show saturating
-its shard. Redis loss then means "holds forgotten", which is safe because confirm still
-checks Postgres; the worst case is a user being told their seat is gone.
+Both loops run inside one script, so no other client can interleave. Start with Postgres: it is
+durable and plenty fast for 300 bookings/s. Add the Redis tier only when measurements show one show
+saturating its shard. Redis loss then means "holds forgotten", which is safe because confirm is
+checked against Postgres; the worst case is a user being told their seat is gone.
+
+### How we know the tests would catch a real bug
+
+We removed `FOR UPDATE` from the Postgres hold (re-creating the classic race) and re-ran the suite:
+the "50 users racing" and "40 random overlapping requests" tests **failed** with double grants. A
+test suite you have never seen fail is not evidence. (Mutation check; the real code is restored.)
 
 ## Surviving the blockbuster spike
 
