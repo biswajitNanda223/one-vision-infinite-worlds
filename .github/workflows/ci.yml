@@ -33,7 +33,7 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       REDIS_URL: redis://localhost:6379
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # turbo --affected needs history to diff against the base
       - uses: actions/setup-node@v4
@@ -55,7 +55,7 @@ jobs:
       matrix:
         project: [bookmyshow, uber]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           filter: blob:none
           sparse-checkout: tools
@@ -77,7 +77,7 @@ jobs:
       matrix:
         app: [bookmyshow, uber]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build --build-arg APP=${{ matrix.app }} -t ovw-${{ matrix.app }} .
       - name: Smoke test
         run: |
