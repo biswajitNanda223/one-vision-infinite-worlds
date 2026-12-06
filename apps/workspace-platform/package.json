@@ -15,7 +15,7 @@
     "@ovw/common": "*",
     "@ovw/depgraph": "*",
     "@ovw/http": "*",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "pg": "^8.23.1"
   },
   "devDependencies": {
