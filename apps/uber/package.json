@@ -14,7 +14,7 @@
     "@ovw/common": "*",
     "@ovw/geo": "*",
     "@ovw/http": "*",
-    "ioredis": "^5.11.0"
+    "ioredis": "^6.1.1"
   },
   "mono": {
     "paths": [
